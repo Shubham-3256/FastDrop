@@ -47,6 +47,7 @@ pub struct UiTransferEvent {
     pub eta_seconds: Option<u64>,
     pub sender_device_id: Option<String>,
     pub sender_fingerprint: Option<String>,
+    pub saved_path: Option<String>,
 }
 
 pub struct AppState {
@@ -375,6 +376,11 @@ fn cancel_transfer(state: State<'_, AppState>, transfer_id: Option<String>) {
 }
 
 #[tauri::command]
+fn dismiss_transfer(state: State<'_, AppState>) {
+    state.controller.dismiss_transfer();
+}
+
+#[tauri::command]
 fn get_transfer_status(state: State<'_, AppState>) -> TransferProgressSnapshot {
     state.controller.progress_snapshot()
 }
@@ -593,6 +599,7 @@ pub fn run() {
             pause_transfer,
             resume_transfer,
             cancel_transfer,
+            dismiss_transfer,
             get_transfer_status,
             list_trusted_devices,
             trust_device,
@@ -635,6 +642,7 @@ fn map_transfer_event(ev: TransferEvent) -> UiTransferEvent {
             eta_seconds: None,
             sender_device_id: None,
             sender_fingerprint: None,
+            saved_path: None,
         },
         TransferEvent::IncomingOffer {
             transfer_id,
@@ -662,6 +670,7 @@ fn map_transfer_event(ev: TransferEvent) -> UiTransferEvent {
             eta_seconds: Some(0),
             sender_device_id: Some(sender_device_id),
             sender_fingerprint: Some(sender_fingerprint),
+            saved_path: None,
         },
         TransferEvent::Progress {
             transfer_id,
@@ -690,12 +699,14 @@ fn map_transfer_event(ev: TransferEvent) -> UiTransferEvent {
             eta_seconds: Some(eta_seconds),
             sender_device_id: None,
             sender_fingerprint: None,
+            saved_path: None,
         },
         TransferEvent::FileCompleted {
             transfer_id,
             is_sender,
             relative_path,
             size_bytes,
+            saved_path,
             ..
         } => UiTransferEvent {
             kind: String::from("file_completed"),
@@ -714,6 +725,7 @@ fn map_transfer_event(ev: TransferEvent) -> UiTransferEvent {
             eta_seconds: None,
             sender_device_id: None,
             sender_fingerprint: None,
+            saved_path,
         },
     }
 }

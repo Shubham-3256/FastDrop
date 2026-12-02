@@ -10,8 +10,8 @@
 Measured with `D:\NEW_PROJECT\target\release\fastdrop-cli.exe benchmark`:
 
 - **Payload Size:** `50 MB` (`52,428,800` bytes)
-- **Elapsed Time:** `0.192 s`
-- **Measured Throughput:** **`259.79 MB/s` (`2,078.33 Mbps`)**
+- **Elapsed Time:** `0.175 s`
+- **Measured Throughput:** **`285.02 MB/s` (`2,280.19 Mbps`)**
 - **Transport Stack Verified:** `Tokio` + `Axum 0.8` + `tokio-rustls 0.26` (`rustls 0.23` + `ring`) + `Reqwest 0.12` + `ReaderStream` (`256 KiB` chunks) + streaming disk write + post-transfer full-file `SHA-256` verification + atomic rename.
 
 > **Important Scope Disclaimer:** Loopback throughput reflects localhost TCP + TLS encryption + local disk I/O + SHA-256 hashing overhead on a single host. It does **not** represent real-world Wi-Fi, mobile hotspot, or cross-device wireless transfer performance.

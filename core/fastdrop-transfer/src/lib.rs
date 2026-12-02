@@ -1053,6 +1053,7 @@ async fn handle_file_upload(
     }
 
     let mut written = offset;
+    let mut stream_hasher = (offset == 0).then(Sha256::new);
     let start_inst = Instant::now();
     let mut last_emit = Instant::now();
     let mut stream = body.into_data_stream();
@@ -1102,6 +1103,9 @@ async fn handle_file_upload(
                 format!("Disk write failed: {e}"),
             );
         }
+        if let Some(hasher) = stream_hasher.as_mut() {
+            hasher.update(&chunk);
+        }
         written = next_total;
 
         if last_emit.elapsed() >= Duration::from_millis(80) || written >= expected_size {
@@ -1110,7 +1114,13 @@ async fn handle_file_upload(
             let delta = written.saturating_sub(offset);
             #[allow(clippy::cast_precision_loss)]
             let speed_bps = delta as f64 / elapsed;
-            let total_done = prior_bytes.saturating_add(written);
+            let raw_done = prior_bytes.saturating_add(written);
+            // Hold final 100% progress signal until SHA-256 verification and atomic rename finish.
+            let total_done = if written >= expected_size && total_offer_bytes > 0 {
+                raw_done.min(total_offer_bytes.saturating_sub(1))
+            } else {
+                raw_done
+            };
             #[allow(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
@@ -1160,15 +1170,19 @@ async fn handle_file_upload(
         );
     }
 
-    // Verify full-file SHA-256 asynchronously on disk before atomic rename
-    let actual_hash = match compute_file_sha256_async(&part_path).await {
-        Ok(h) => h,
-        Err(e) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                FailureCode::StorageError,
-                format!("SHA-256 verification read error: {e}"),
-            );
+    // Verify full-file SHA-256 (instant incremental digest for fresh uploads, async disk read on resume)
+    let actual_hash = if let Some(hasher) = stream_hasher {
+        hex::encode(hasher.finalize())
+    } else {
+        match compute_file_sha256_async(&part_path).await {
+            Ok(h) => h,
+            Err(e) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    FailureCode::StorageError,
+                    format!("SHA-256 verification read error: {e}"),
+                );
+            }
         }
     };
 
@@ -1217,6 +1231,22 @@ async fn handle_file_upload(
     }
 
     let saved_path_str = final_path.display().to_string();
+    let elapsed_final = start_inst.elapsed().as_secs_f64().max(0.001);
+    let delta_final = written.saturating_sub(offset);
+    #[allow(clippy::cast_precision_loss)]
+    let final_speed_bps = delta_final as f64 / elapsed_final;
+    let total_done_final = prior_bytes.saturating_add(written);
+    let _ = state.events_tx.send(TransferEvent::Progress {
+        transfer_id: transfer_id.clone(),
+        is_sender: false,
+        current_file: relative_path.clone(),
+        file_index,
+        total_files,
+        bytes_transferred: total_done_final,
+        total_bytes: total_offer_bytes,
+        speed_bytes_per_sec: final_speed_bps,
+        eta_seconds: 0,
+    });
     let _ = state.events_tx.send(TransferEvent::FileCompleted {
         transfer_id: transfer_id.clone(),
         is_sender: false,
@@ -1357,6 +1387,8 @@ pub async fn send_files_to_peer(
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls_cfg)
         .connect_timeout(Duration::from_secs(5))
+        .tcp_keepalive(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(45))
         .build()
         .map_err(|e| format!("Failed creating pinned HTTPS client: {e}"))?;
 
@@ -1644,7 +1676,13 @@ pub async fn send_files_to_peer(
                     || cur_file_sent >= file_size_bytes
                 {
                     last_emit = Instant::now();
-                    let overall_sent = prior_bytes.saturating_add(cur_file_sent);
+                    let raw_sent = prior_bytes.saturating_add(cur_file_sent);
+                    // Cap reported progress just below 100% until receiver confirms SHA-256 & save ACK.
+                    let overall_sent = if cur_file_sent >= file_size_bytes && total_bytes > 0 {
+                        raw_sent.min(total_bytes.saturating_sub(1))
+                    } else {
+                        raw_sent
+                    };
                     let elapsed = transfer_start.elapsed().as_secs_f64().max(0.001);
                     #[allow(clippy::cast_precision_loss)]
                     let speed_bps = overall_sent as f64 / elapsed;
@@ -1695,11 +1733,25 @@ pub async fn send_files_to_peer(
                         .await
                         .map_err(|e| format!("Invalid upload ack: {e}"))?;
                     if !ack.verified {
-                        return Err(format!(
-                            "Receiver failed to verify {}",
-                            file_spec.relative_path
-                        ));
+                        let msg = format!("Receiver failed to verify {}", file_spec.relative_path);
+                        emit_state(TransferState::Failed, None, Some(msg.clone()));
+                        return Err(msg);
                     }
+                    prior_bytes = prior_bytes.saturating_add(file_spec.size_bytes);
+                    let elapsed = transfer_start.elapsed().as_secs_f64().max(0.001);
+                    #[allow(clippy::cast_precision_loss)]
+                    let speed_bps = prior_bytes as f64 / elapsed;
+                    let _ = events_tx.send(TransferEvent::Progress {
+                        transfer_id: transfer_id.clone(),
+                        is_sender: true,
+                        current_file: file_spec.relative_path.clone(),
+                        file_index: file_idx,
+                        total_files,
+                        bytes_transferred: prior_bytes,
+                        total_bytes,
+                        speed_bytes_per_sec: speed_bps,
+                        eta_seconds: 0,
+                    });
                     let _ = events_tx.send(TransferEvent::FileCompleted {
                         transfer_id: transfer_id.clone(),
                         is_sender: true,
@@ -1709,7 +1761,6 @@ pub async fn send_files_to_peer(
                         sha256: file_spec.sha256.clone(),
                         saved_path: None,
                     });
-                    prior_bytes = prior_bytes.saturating_add(file_spec.size_bytes);
                     break 'file_attempt;
                 }
                 Ok(resp) => {

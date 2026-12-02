@@ -71,6 +71,7 @@ interface FastDropStore {
   pauseTransfer: () => Promise<void>;
   resumeTransfer: () => Promise<void>;
   cancelTransfer: () => Promise<void>;
+  dismissTransfer: () => Promise<void>;
   updateSettings: (next: AppSettingsRecord) => Promise<void>;
   pickDownloadFolder: () => Promise<string | null>;
   revokeTrustedDevice: (deviceId: string) => Promise<void>;
@@ -261,6 +262,11 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
             state: nextState,
             remotePeerName: ev.peerName ?? s.transfer.remotePeerName,
             sasCode: ev.sasCode ?? s.transfer.sasCode,
+            bytesTransferred:
+              nextState === "COMPLETED" && s.transfer.totalBytes > 0
+                ? s.transfer.totalBytes
+                : s.transfer.bytesTransferred,
+            etaSeconds: nextState === "COMPLETED" ? 0 : s.transfer.etaSeconds,
             errorMessage: ev.error ?? (nextState === "TRANSFERRING" ? null : s.transfer.errorMessage),
           },
         }));
@@ -270,13 +276,22 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
           );
         }
         if (nextState === "COMPLETED") {
-          get().pushToast("success", "Transfer completed and verified (SHA-256).");
+          get().pushToast(
+            "success",
+            ev.isSender
+              ? "Transfer delivered and SHA-256 verified."
+              : "File received, verified, and saved to Downloads."
+          );
         } else if (nextState === "FAILED" && ev.error) {
           get().pushToast("error", ev.error);
         }
         if (isTerminalState(nextState)) {
           window.FastDropAndroid?.stopForegroundSync();
           void get().refreshHistory();
+        }
+      } else if (ev.kind === "file_completed") {
+        if (!ev.isSender && ev.savedPath && ev.currentFile) {
+          window.FastDropAndroid?.saveToDownloads(ev.savedPath, ev.currentFile);
         }
       }
     });
@@ -447,6 +462,11 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
     const tid = get().transfer.transferId;
     await backend().cancelTransfer(tid);
     set((s) => ({ transfer: { ...s.transfer, state: "CANCELLED" } }));
+  },
+
+  dismissTransfer: async () => {
+    await backend().dismissTransfer();
+    set({ transfer: DEFAULT_TRANSFER });
   },
 
   updateSettings: async (next) => {

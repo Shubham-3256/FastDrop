@@ -2,6 +2,8 @@ package com.fastdrop.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +11,9 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.JavascriptInterface
@@ -252,6 +256,59 @@ class MainActivity : TauriActivity() {
         fun openWifiSettings() {
             runOnUiThread {
                 startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
+        }
+
+        @JavascriptInterface
+        fun openDownloadFolder() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun saveToDownloads(sourcePath: String, relativeName: String) {
+            ioExecutor.execute {
+                val src = File(sourcePath)
+                if (!src.exists() || !src.isFile) return@execute
+                val fileName = sanitizeSegment(File(relativeName).name.ifEmpty { src.name })
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FastDrop")
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: return@execute
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            src.inputStream().use { input ->
+                                input.copyTo(out, 65536)
+                            }
+                        }
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        contentResolver.update(uri, values, null, null)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dlDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "FastDrop"
+                        )
+                        dlDir.mkdirs()
+                        val dst = File(dlDir, fileName)
+                        src.inputStream().use { input ->
+                            FileOutputStream(dst).use { out ->
+                                input.copyTo(out, 65536)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
 

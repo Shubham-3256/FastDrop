@@ -287,6 +287,10 @@ impl FastDropController {
                             if sas_code.is_some() {
                                 s.sas_code = sas_code;
                             }
+                            if state == TransferState::Completed && s.total_bytes > 0 {
+                                s.bytes_transferred = s.total_bytes;
+                                s.eta_seconds = 0;
+                            }
                             s.error_message.clone_from(&error);
                         }
                         if state.is_terminal() {
@@ -539,6 +543,7 @@ impl FastDropController {
     /// # Errors
     ///
     /// Returns error string on file read, TLS verification, rejection, or transfer failure.
+    #[allow(clippy::too_many_lines)]
     pub fn send_files<P: AsRef<Path>>(
         &self,
         peer_addr: SocketAddr,
@@ -638,6 +643,17 @@ impl FastDropController {
         match res {
             Ok(()) => Ok(transfer_id),
             Err(e) => {
+                let already_terminal = self.snapshot.lock().is_ok_and(|s| s.state.is_terminal());
+                if !already_terminal {
+                    let _ = self.events_tx.send(TransferEvent::StateChanged {
+                        transfer_id: transfer_id.clone(),
+                        is_sender: true,
+                        state: TransferState::Failed,
+                        peer_name: peer_name.unwrap_or("Target Peer").to_string(),
+                        sas_code: None,
+                        error: Some(e.clone()),
+                    });
+                }
                 let _ = self.db.upsert_transfer_history(
                     &transfer_id,
                     "sent",
@@ -651,6 +667,14 @@ impl FastDropController {
                     Some(&e),
                 );
                 Err(e)
+            }
+        }
+    }
+
+    pub fn dismiss_transfer(&self) {
+        if let Ok(mut s) = self.snapshot.lock() {
+            if s.state.is_terminal() || s.state == TransferState::Idle {
+                *s = TransferProgressSnapshot::default();
             }
         }
     }

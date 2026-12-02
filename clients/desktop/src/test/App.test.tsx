@@ -93,6 +93,7 @@ function createTestAdapter(): {
     pauseTransfer: async () => {},
     resumeTransfer: async () => {},
     cancelTransfer: async () => {},
+    dismissTransfer: async () => {},
     getTransferStatus: async () => ({
       transferId: null,
       isSender: true,
@@ -289,6 +290,55 @@ describe("FastDrop 2.0 Utilities & UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accept Files" }));
     await waitFor(() => {
       expect(harness.acceptOfferSpy).toHaveBeenCalledWith("rx-offer-99");
+    });
+
+    // Simulate transfer completion event and verify post-transfer Done dismissal
+    act(() => {
+      harness.emitTransfer({
+        kind: "progress",
+        transferId: "rx-offer-99",
+        isSender: false,
+        state: "TRANSFERRING",
+        peerName: "Bob Pixel",
+        sasCode: null,
+        error: null,
+        currentFile: "notes.txt",
+        fileIndex: 0,
+        totalFiles: 1,
+        bytesTransferred: 511,
+        totalBytes: 512,
+        speedMbps: 12.5,
+        etaSeconds: 1,
+        senderDeviceId: null,
+        senderFingerprint: null,
+      });
+      harness.emitTransfer({
+        kind: "state_changed",
+        transferId: "rx-offer-99",
+        isSender: false,
+        state: "COMPLETED",
+        peerName: "Bob Pixel",
+        sasCode: null,
+        error: null,
+        currentFile: null,
+        fileIndex: null,
+        totalFiles: null,
+        bytesTransferred: null,
+        totalBytes: null,
+        speedMbps: null,
+        etaSeconds: null,
+        senderDeviceId: null,
+        senderFingerprint: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Verified (SHA-256)")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Open Downloads" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Verified (SHA-256)")).not.toBeInTheDocument();
     });
 
     // Switch to Receive, History, Settings tabs

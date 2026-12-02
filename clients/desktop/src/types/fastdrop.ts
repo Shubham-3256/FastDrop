@@ -104,6 +104,7 @@ export interface UiTransferEvent {
   etaSeconds: number | null;
   senderDeviceId: string | null;
   senderFingerprint: string | null;
+  savedPath?: string | null;
 }
 
 export interface TrustedDeviceRecord {

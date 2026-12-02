@@ -43,6 +43,7 @@ export interface FastDropBackendAdapter {
   pauseTransfer: () => Promise<void>;
   resumeTransfer: () => Promise<void>;
   cancelTransfer: (transferId: string | null) => Promise<void>;
+  dismissTransfer: () => Promise<void>;
   getTransferStatus: () => Promise<TransferProgressSnapshot>;
   listTrustedDevices: () => Promise<TrustedDeviceRecord[]>;
   trustDevice: (
@@ -69,6 +70,8 @@ declare global {
     openSafFilePicker: () => void;
     openSafFolderPicker: () => void;
     openWifiSettings: () => void;
+    openDownloadFolder: () => void;
+    saveToDownloads: (sourcePath: string, relativeName: string) => void;
     startForegroundSync: (title: string) => void;
     stopForegroundSync: () => void;
   }
@@ -165,6 +168,7 @@ const nativeTauriAdapter: FastDropBackendAdapter = {
   pauseTransfer: () => invoke<void>("pause_transfer"),
   resumeTransfer: () => invoke<void>("resume_transfer"),
   cancelTransfer: (transferId) => invoke<void>("cancel_transfer", { transferId }),
+  dismissTransfer: () => invoke<void>("dismiss_transfer"),
   getTransferStatus: () => invoke<TransferProgressSnapshot>("get_transfer_status"),
   listTrustedDevices: () => invoke<TrustedDeviceRecord[]>("list_trusted_devices"),
   trustDevice: (deviceId, alias, platform, fingerprint) =>
@@ -175,7 +179,13 @@ const nativeTauriAdapter: FastDropBackendAdapter = {
   getDiagnostics: () => invoke<NetworkDiagnosticsReport>("get_diagnostics"),
   getGatewayStatus: () => invoke<BrowserGatewayStatus>("get_gateway_status"),
   getActiveInterfaces: () => invoke<NetworkInterfaceInfo[]>("get_active_interfaces"),
-  openDownloadFolder: () => invoke<void>("open_download_folder"),
+  openDownloadFolder: async () => {
+    if (typeof window !== "undefined" && window.FastDropAndroid) {
+      window.FastDropAndroid.openDownloadFolder();
+      return;
+    }
+    return invoke<void>("open_download_folder");
+  },
   openWifiSettings: async () => {
     if (typeof window !== "undefined" && window.FastDropAndroid) {
       window.FastDropAndroid.openWifiSettings();
@@ -243,6 +253,7 @@ const nonTauriPreviewAdapter: FastDropBackendAdapter = {
   pauseTransfer: async () => {},
   resumeTransfer: async () => {},
   cancelTransfer: async () => {},
+  dismissTransfer: async () => {},
   getTransferStatus: async () => ({
     transferId: null,
     isSender: true,

@@ -1,13 +1,17 @@
-import { AlertCircle, CheckCircle2, Pause, Play, ShieldCheck, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, FolderOpen, Pause, Play, ShieldCheck, Trash2, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useFastDropStore } from "../store/useFastDropStore";
 import { formatBytes, formatEta } from "../utils/format";
 
 export function ActiveTransferBanner() {
   const transfer = useFastDropStore((s) => s.transfer);
+  const selectedFiles = useFastDropStore((s) => s.selectedFiles);
   const pauseTransfer = useFastDropStore((s) => s.pauseTransfer);
   const resumeTransfer = useFastDropStore((s) => s.resumeTransfer);
   const cancelTransfer = useFastDropStore((s) => s.cancelTransfer);
+  const dismissTransfer = useFastDropStore((s) => s.dismissTransfer);
+  const openDownloadFolder = useFastDropStore((s) => s.openDownloadFolder);
+  const clearSelectedFiles = useFastDropStore((s) => s.clearSelectedFiles);
 
   if (transfer.state === "IDLE" || transfer.state === "DISCOVERING") {
     return null;
@@ -28,8 +32,12 @@ export function ActiveTransferBanner() {
     transfer.state === "PAUSED" ||
     transfer.state === "VERIFYING";
 
-  const isError = transfer.state === "FAILED" || transfer.state === "REJECTED" || transfer.state === "CANCELLED";
+  const isError =
+    transfer.state === "FAILED" ||
+    transfer.state === "REJECTED" ||
+    transfer.state === "CANCELLED";
   const isSuccess = transfer.state === "COMPLETED";
+  const isTerminal = isSuccess || isError;
 
   return (
     <motion.section
@@ -72,39 +80,76 @@ export function ActiveTransferBanner() {
           )}
         </div>
 
-        {isRunning && (
-          <div className="flex items-center gap-2">
-            {transfer.isSender && transfer.state === "TRANSFERRING" && (
+        <div className="flex flex-wrap items-center gap-2">
+          {isRunning && (
+            <>
+              {transfer.isSender && transfer.state === "TRANSFERRING" && (
+                <button
+                  type="button"
+                  onClick={() => void pauseTransfer()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>Pause</span>
+                </button>
+              )}
+              {transfer.isSender && transfer.state === "PAUSED" && (
+                <button
+                  type="button"
+                  onClick={() => void resumeTransfer()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--primary-hover)]"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Resume</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void pauseTransfer()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
+                onClick={() => void cancelTransfer()}
+                aria-label="Cancel transfer"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-3 py-1.5 text-xs font-medium text-[var(--error)] hover:bg-[var(--error)]/20"
               >
-                <Pause className="h-3.5 w-3.5" />
-                <span>Pause</span>
+                <X className="h-3.5 w-3.5" />
+                <span>Cancel</span>
               </button>
-            )}
-            {transfer.isSender && transfer.state === "PAUSED" && (
-              <button
-                type="button"
-                onClick={() => void resumeTransfer()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--primary-hover)]"
-              >
-                <Play className="h-3.5 w-3.5" />
-                <span>Resume</span>
-              </button>
-            )}
+            </>
+          )}
+
+          {isSuccess && !transfer.isSender && (
             <button
               type="button"
-              onClick={() => void cancelTransfer()}
-              aria-label="Cancel transfer"
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-3 py-1.5 text-xs font-medium text-[var(--error)] hover:bg-[var(--error)]/20"
+              onClick={() => void openDownloadFolder()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
             >
-              <X className="h-3.5 w-3.5" />
-              <span>Cancel</span>
+              <FolderOpen className="h-3.5 w-3.5 text-[var(--primary)]" />
+              <span>Open Downloads</span>
             </button>
-          </div>
-        )}
+          )}
+
+          {isSuccess && transfer.isSender && selectedFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                await clearSelectedFiles();
+                await dismissTransfer();
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Clear Queue & Done</span>
+            </button>
+          )}
+
+          {isTerminal && (
+            <button
+              type="button"
+              onClick={() => void dismissTransfer()}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--primary-hover)]"
+            >
+              <span>Done</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Progress Track */}
@@ -134,12 +179,14 @@ export function ActiveTransferBanner() {
             {formatBytes(transfer.bytesTransferred)} / {formatBytes(transfer.totalBytes)} ({pct}%)
           </span>
           <span>
-            {transfer.speedMbps > 0 ? `${transfer.speedMbps.toFixed(1)} MB/s` : "--"} · ETA{" "}
-            {formatEta(transfer.etaSeconds)}
+            {isSuccess
+              ? "Verified (SHA-256)"
+              : transfer.speedMbps > 0
+                ? `${transfer.speedMbps.toFixed(1)} MB/s · ETA ${formatEta(transfer.etaSeconds)}`
+                : `ETA ${formatEta(transfer.etaSeconds)}`}
           </span>
         </div>
       </div>
     </motion.section>
   );
 }
-
