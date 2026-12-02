@@ -1,0 +1,17 @@
+[package]
+name = "fastdrop-transfer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fastdrop-protocol = { path = "../fastdrop-protocol" }
+fastdrop-storage = { path = "../fastdrop-storage" }
+serde_json = { workspace = true }
+
+
+

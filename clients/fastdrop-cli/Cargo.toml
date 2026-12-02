@@ -1,0 +1,17 @@
+[package]
+name = "fastdrop-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastdrop-core = { path = "../../core/fastdrop-core" }
+fastdrop-discovery = { path = "../../core/fastdrop-discovery" }
+fastdrop-protocol = { path = "../../core/fastdrop-protocol" }
+fastdrop-storage = { path = "../../core/fastdrop-storage" }
+fastdrop-transfer = { path = "../../core/fastdrop-transfer" }
+fastdrop-transport-tcp = { path = "../../transports/fastdrop-transport-tcp" }
+
+[lints]
+workspace = true

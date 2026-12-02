@@ -1,0 +1,26 @@
+# Rust
+/target/
+
+# Node/web clients
+/node_modules/
+/dist/
+/.next/
+
+# Build artifacts
+/build/
+/out/
+/uploads/
+FastDrop.apk
+FastDrop.exe
+*.log
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local environment
+.env
+.env.*
+!.env.example

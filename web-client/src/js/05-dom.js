@@ -1,0 +1,211 @@
+// =========================================================================
+  // 4. DOM ELEMENTS MAP
+  // =========================================================================
+  const el = {
+    // Views
+    viewHome: document.getElementById('view-home'),
+    viewSelect: document.getElementById('view-select'),
+    viewDiscovery: document.getElementById('view-discovery'),
+    viewPairing: document.getElementById('view-pairing'),
+    viewTransfer: document.getElementById('view-transfer'),
+    viewComplete: document.getElementById('view-complete'),
+    viewReceiver: document.getElementById('view-receiver'),
+    viewSettings: document.getElementById('view-settings'),
+    viewHistory: document.getElementById('view-history'),
+
+    // Global Header & Home
+    brandHome: document.getElementById('brand-home'),
+    btnProfileToggle: document.getElementById('btn-profile-toggle'),
+    headerDeviceAvatar: document.getElementById('header-device-avatar'),
+    headerDeviceName: document.getElementById('header-device-name'),
+    btnHistoryToggle: document.getElementById('btn-history-toggle'),
+    btnSettingsToggle: document.getElementById('btn-settings-toggle'),
+    btnHomeSend: document.getElementById('btn-home-send'),
+    btnHomeReceive: document.getElementById('btn-home-receive'),
+    btnOpenConnectQr: document.getElementById('btn-open-connect-qr'),
+    serviceStatusDot: document.getElementById('service-status-dot'),
+    serviceStatusText: document.getElementById('service-status-text'),
+
+    // Select Files View
+    btnBackFromSelect: document.getElementById('btn-back-from-select'),
+    categoryFilterPills: document.querySelectorAll('.filter-pill'),
+    dropZone: document.getElementById('drop-zone'),
+    fileInputNative: document.getElementById('file-input-native'),
+    btnAddFiles: document.getElementById('btn-add-files'),
+    btnAddFolder: document.getElementById('btn-add-folder'),
+    selectedItemsSection: document.getElementById('selected-items-section'),
+    selectedFilesCount: document.getElementById('selected-files-count'),
+    btnClearAllFiles: document.getElementById('btn-clear-all-files'),
+    selectedFileList: document.getElementById('selected-file-list'),
+    selectedTotalSize: document.getElementById('selected-total-size'),
+    btnContinueToDiscovery: document.getElementById('btn-continue-to-discovery'),
+
+    // Discovery View
+    btnBackFromDiscovery: document.getElementById('btn-back-from-discovery'),
+    discoveryRadarTitle: document.getElementById('discovery-radar-title'),
+    devicesCountText: document.getElementById('devices-count-text'),
+    btnRefreshPeers: document.getElementById('btn-refresh-peers'),
+    devicesCardsList: document.getElementById('devices-cards-list'),
+    btnOpenQrScanner: document.getElementById('btn-open-qr-scanner'),
+    btnOpenPinManual: document.getElementById('btn-open-pin-manual'),
+
+    // Pairing View
+    btnBackFromPairing: document.getElementById('btn-back-from-pairing'),
+    pairingTargetPeerName: document.getElementById('pairing-target-peer-name'),
+    pairingReceiverIcon: document.getElementById('pairing-receiver-icon'),
+    pBox1: document.getElementById('p-box-1'),
+    pBox2: document.getElementById('p-box-2'),
+    pBox3: document.getElementById('p-box-3'),
+    pairingCountdown: document.getElementById('pairing-countdown'),
+    pairingStatusMessage: document.getElementById('pairing-status-message'),
+    btnCancelPairing: document.getElementById('btn-cancel-pairing'),
+
+    // Transfer View
+    btnBackFromTransfer: document.getElementById('btn-back-from-transfer'),
+    transferScreenTitle: document.getElementById('transfer-screen-title'),
+    transferPeerName: document.getElementById('transfer-peer-name'),
+    transferPeerIcon: document.getElementById('transfer-peer-icon'),
+    activeFileName: document.getElementById('active-file-name'),
+    activeFileMeta: document.getElementById('active-file-meta'),
+    activeFileIcon: document.getElementById('active-file-icon'),
+    transferProgressFill: document.getElementById('transfer-progress-fill'),
+    transferBytesMetric: document.getElementById('transfer-bytes-metric'),
+    transferPercentMetric: document.getElementById('transfer-percent-metric'),
+    transferSpeedMetric: document.getElementById('transfer-speed-metric'),
+    transferEtaMetric: document.getElementById('transfer-eta-metric'),
+    transferQueueSection: document.getElementById('transfer-queue-section'),
+    queueTotalCount: document.getElementById('queue-total-count'),
+    queueRemainingCount: document.getElementById('queue-remaining-count'),
+    queueItemsList: document.getElementById('queue-items-list'),
+    btnCancelTransfer: document.getElementById('btn-cancel-transfer'),
+
+    // Live Transfer HUD & Telemetry Elements
+    hudSpeedVal: document.getElementById('hud-speed-val'),
+    hudPeakBadge: document.getElementById('hud-peak-badge'),
+    hudEtaBadge: document.getElementById('hud-eta-badge'),
+    hudSparklineSvg: document.getElementById('hud-sparkline-svg'),
+    hudSparklineFill: document.getElementById('hud-sparkline-fill'),
+    hudSparklinePath: document.getElementById('hud-sparkline-path'),
+    hudSparklinePoint: document.getElementById('hud-sparkline-point'),
+    hudChunkCounter: document.getElementById('hud-chunk-counter'),
+    hudChunkGrid: document.getElementById('hud-chunk-grid'),
+
+    // Complete View
+    btnBackFromComplete: document.getElementById('btn-back-from-complete'),
+    completeHeadingTitle: document.getElementById('complete-heading-title'),
+    completeSummaryText: document.getElementById('complete-summary-text'),
+    completeMediaPreviewBox: document.getElementById('complete-media-preview-box'),
+    completeMediaPreviewImg: document.getElementById('complete-media-preview-img'),
+    checkIntegrityLabel: document.getElementById('check-integrity-label'),
+    btnReceiverSaveFile: document.getElementById('btn-receiver-save-file'),
+    btnReceiverViewFile: document.getElementById('btn-receiver-view-file'),
+    btnSendMoreFiles: document.getElementById('btn-send-more-files'),
+    btnDoneComplete: document.getElementById('btn-done-complete'),
+
+    // Receiver View
+    btnBackFromReceiver: document.getElementById('btn-back-from-receiver'),
+    rBox1: document.getElementById('r-box-1'),
+    rBox2: document.getElementById('r-box-2'),
+    rBox3: document.getElementById('r-box-3'),
+    receiverCountdown: document.getElementById('receiver-countdown'),
+    btnToggleReceiveQr: document.getElementById('btn-toggle-receive-qr'),
+    receiverQrModalBox: document.getElementById('receiver-qr-modal-box'),
+    receiverQrRenderArea: document.getElementById('receiver-qr-render-area'),
+
+    // Settings View
+    btnBackFromSettings: document.getElementById('btn-back-from-settings'),
+    themePills: document.querySelectorAll('.theme-pill-btn'),
+    settingRequireApproval: document.getElementById('setting-require-approval'),
+    btnOpenDiagnostics: document.getElementById('btn-open-diagnostics'),
+    settingsDiagSummary: document.getElementById('settings-diag-summary'),
+    settingsAvatarDisplay: document.getElementById('settings-avatar-display'),
+    settingsNameDisplay: document.getElementById('settings-name-display'),
+    settingsDeviceId: document.getElementById('settings-device-id'),
+    btnEditProfileSettings: document.getElementById('btn-edit-profile-settings'),
+    trustedDevicesContainer: document.getElementById('trusted-devices-container'),
+    trustedDevicesCount: document.getElementById('trusted-devices-count'),
+
+    // History View
+    btnBackFromHistory: document.getElementById('btn-back-from-history'),
+    btnClearHistory: document.getElementById('btn-clear-history'),
+    historyFilterPills: document.querySelectorAll('#history-filter-pills .filter-pill'),
+    historyItemsContainer: document.getElementById('history-items-container'),
+
+    // Modals
+    modalIncomingRequest: document.getElementById('modal-incoming-request'),
+    incomingSenderName: document.getElementById('incoming-sender-name'),
+    incomingPinDisplay: document.getElementById('incoming-pin-display'),
+    btnRejectPairing: document.getElementById('btn-reject-pairing'),
+    btnAcceptPairing: document.getElementById('btn-accept-pairing'),
+
+    modalManualPin: document.getElementById('modal-manual-pin'),
+    btnCloseManualPin: document.getElementById('btn-close-manual-pin'),
+    inputManualPin: document.getElementById('input-manual-pin'),
+    manualPinError: document.getElementById('manual-pin-error'),
+    btnSubmitManualPin: document.getElementById('btn-submit-manual-pin'),
+
+    modalQrScanner: document.getElementById('modal-qr-scanner'),
+    btnCloseQrScanner: document.getElementById('btn-close-qr-scanner'),
+    qrCameraVideo: document.getElementById('qr-camera-video'),
+    scannerFallbackMessage: document.getElementById('scanner-fallback-message'),
+    scannerLaser: document.getElementById('scanner-laser'),
+    btnSwitchToPinFromScanner: document.getElementById('btn-switch-to-pin-from-scanner'),
+
+    modalConnectPhone: document.getElementById('modal-connect-phone'),
+    btnCloseConnectPhone: document.getElementById('btn-close-connect-phone'),
+    btnDoneConnectPhone: document.getElementById('btn-done-connect-phone'),
+    connectPhoneQr: document.getElementById('connect-phone-qr'),
+    connectPhoneLink: document.getElementById('connect-phone-link'),
+    connectPhoneMdns: document.getElementById('connect-phone-mdns'),
+    hotspotHeaderBanner: document.getElementById('hotspot-header-banner'),
+    hotspotBannerTitle: document.getElementById('hotspot-banner-title'),
+    hotspotBannerSub: document.getElementById('hotspot-banner-sub'),
+    hotspotBadgeModal: document.getElementById('hotspot-badge-modal'),
+    noNetworkBanner: document.getElementById('no-network-banner'),
+    btnOpenWifiSettings: document.getElementById('btn-open-wifi-settings'),
+    btnToggleAutoAccept: document.getElementById('btn-toggle-auto-accept'),
+    autoAcceptLabel: document.getElementById('auto-accept-label'),
+
+    modalDiagnostics: document.getElementById('modal-diagnostics'),
+    btnCloseDiagnostics: document.getElementById('btn-close-diagnostics'),
+    btnRetryHealth: document.getElementById('btn-retry-health'),
+    diagStatusText: document.getElementById('diag-status-text'),
+    diagVersionText: document.getElementById('diag-version-text'),
+    diagEngineText: document.getElementById('diag-engine-text'),
+    diagDiscoveryText: document.getElementById('diag-discovery-text'),
+    diagReceiversText: document.getElementById('diag-receivers-text'),
+
+    // Profile Modal
+    modalDeviceProfile: document.getElementById('modal-device-profile'),
+    btnCloseProfileModal: document.getElementById('btn-close-profile-modal'),
+    btnCancelProfile: document.getElementById('btn-cancel-profile'),
+    btnSaveProfile: document.getElementById('btn-save-profile'),
+    inputDeviceNickname: document.getElementById('input-device-nickname'),
+    avatarPickerGrid: document.getElementById('avatar-picker-grid'),
+
+    // Duplicate File Modal
+    modalDuplicatePrompt: document.getElementById('modal-duplicate-prompt'),
+    dupFileName: document.getElementById('dup-file-name'),
+    dupFileMeta: document.getElementById('dup-file-meta'),
+    btnDupReplace: document.getElementById('btn-dup-replace'),
+    btnDupKeepBoth: document.getElementById('btn-dup-keep-both'),
+    btnDupSkip: document.getElementById('btn-dup-skip'),
+
+    // Trust Device Modal
+    modalTrustPrompt: document.getElementById('modal-trust-prompt'),
+    trustPromptPeerName: document.getElementById('trust-prompt-peer-name'),
+    btnConfirmTrust: document.getElementById('btn-confirm-trust'),
+    btnSkipTrust: document.getElementById('btn-skip-trust'),
+  };
+
+  const views = {
+    home: el.viewHome,
+    select: el.viewSelect,
+    discovery: el.viewDiscovery,
+    pairing: el.viewPairing,
+    transfer: el.viewTransfer,
+    complete: el.viewComplete,
+    receiver: el.viewReceiver,
+    settings: el.viewSettings,
+    history: el.viewHistory,
+  };

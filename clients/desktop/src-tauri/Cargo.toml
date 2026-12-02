@@ -1,0 +1,33 @@
+[package]
+name = "fastdrop-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "FastDrop Native Offline Wireless Transfer Desktop App"
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.1", features = [] }
+
+[dependencies]
+fastdrop-core = { path = "../../../core/fastdrop-core" }
+fastdrop-protocol = { path = "../../../core/fastdrop-protocol" }
+fastdrop-storage = { path = "../../../core/fastdrop-storage" }
+fastdrop-discovery = { path = "../../../core/fastdrop-discovery" }
+fastdrop-observability = { path = "../../../core/fastdrop-observability" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+log = "0.4"
+tauri = { version = "2.12.1", features = [] }
+tauri-plugin-log = "2"
+tiny_http = "0.12"
+sha2 = { workspace = true }
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.15"
+
+[lints]
+workspace = true

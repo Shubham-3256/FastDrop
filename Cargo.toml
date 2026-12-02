@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/fastdrop-core",
+    "core/fastdrop-protocol",
+    "core/fastdrop-crypto",
+    "core/fastdrop-transfer",
+    "core/fastdrop-storage",
+    "core/fastdrop-discovery",
+    "core/fastdrop-session",
+    "core/fastdrop-scheduler",
+    "core/fastdrop-observability",
+    "transports/fastdrop-transport-tcp",
+    "transports/fastdrop-transport-quic",
+    "transports/fastdrop-transport-http-fallback",
+    "transports/fastdrop-transport-wifi-direct",
+    "transports/fastdrop-transport-wifi-aware",
+    "clients/fastdrop-cli",
+    "clients/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[workspace.dependencies]
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+

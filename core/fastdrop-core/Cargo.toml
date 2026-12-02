@@ -1,0 +1,24 @@
+[package]
+name = "fastdrop-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastdrop-crypto = { path = "../fastdrop-crypto" }
+fastdrop-discovery = { path = "../fastdrop-discovery" }
+fastdrop-observability = { path = "../fastdrop-observability" }
+fastdrop-protocol = { path = "../fastdrop-protocol" }
+fastdrop-scheduler = { path = "../fastdrop-scheduler" }
+fastdrop-session = { path = "../fastdrop-session" }
+fastdrop-storage = { path = "../fastdrop-storage" }
+fastdrop-transfer = { path = "../fastdrop-transfer" }
+fastdrop-transport-tcp = { path = "../../transports/fastdrop-transport-tcp" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+
