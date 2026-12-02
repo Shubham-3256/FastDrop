@@ -35,9 +35,12 @@ npm install
 npm test
 npm run build
 
-# Build Windows release executables
+# Build Windows release executables (with embedded UI assets via custom-protocol)
+cd D:\NEW_PROJECT\clients\desktop
+npx tauri build --no-bundle -- --features custom-protocol
+
 cd D:\NEW_PROJECT
-cargo build --release -p fastdrop-cli -p fastdrop-desktop
+cargo build --release -p fastdrop-cli
 
 # Build Android APK (requires JDK 17, Android SDK/NDK, aarch64-linux-android target)
 .\build_apk.bat

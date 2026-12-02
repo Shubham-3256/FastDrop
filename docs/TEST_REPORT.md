@@ -49,3 +49,4 @@ Executed `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -
 ## 4. Scope Not Yet Tested on Physical Second Hardware
 
 - Live two-device Wi-Fi / Mobile Hotspot transfers (**Windows ↔ Windows** and **Windows ↔ Android**), physical Android camera QR scanning, Android SAF picker UX, and Linux/macOS/iOS builds require separate physical target devices (`adb devices` returned 0 attached devices during this session).
+

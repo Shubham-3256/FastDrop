@@ -26,3 +26,4 @@ Measured with `D:\NEW_PROJECT\target\release\fastdrop-cli.exe benchmark`:
 | **Storage Streaming Benchmark (`throughput_benchmark_test`)** | **Passed** | Covered in workspace test suite |
 | **Wired LAN Ethernet (2 physical devices)** | **Not Measured** | Pending second physical host |
 | **Real Wi-Fi / Hotspot (Windows ↔ Android)** | **Not Measured** | Pending attached Android phone (`adb devices` = 0) |
+

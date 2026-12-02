@@ -487,10 +487,17 @@ pub fn run() {
 
     builder
         .setup(move |app| {
-            let data_dir = app
+            let preferred_data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("FastDropData"));
+            let data_dir = if fs::create_dir_all(&preferred_data_dir).is_ok() {
+                preferred_data_dir
+            } else {
+                let fallback = std::env::temp_dir().join("FastDropData");
+                let _ = fs::create_dir_all(&fallback);
+                fallback
+            };
             let download_dir = dirs_fallback_download_dir(&data_dir);
             let _ = fs::create_dir_all(&download_dir);
 

@@ -22,5 +22,6 @@
 | Artifact | Size | SHA-256 |
 | :--- | :--- | :--- |
 | `target\release\fastdrop-cli.exe` | `20,335,316 bytes` | `90C2945B9D8A64E2161FBE2C9970B3C26CFE93007A80E61E3759A27A888AECD1` |
-| `target\release\fastdrop-desktop.exe` | `37,035,203 bytes` | `CA646F01CF11B98737AF36F5543065B05D63DE9F6193B89AF6B12748BD018513` |
+| `target\release\fastdrop-desktop.exe` | `37,264,813 bytes` | `BA7B88200C4FB35FA896A77D0C9FA3D519D7001D3B855E925F5753AFA8E51E12` |
 | `clients\desktop\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` | `249,304,163 bytes` | `C63B932BFC917F13AB7B79BA08B18C2D8FD7D9D29BA2484BD3546BEE5EDB21D0` |
+

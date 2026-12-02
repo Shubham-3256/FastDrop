@@ -16,7 +16,7 @@
 - `npm test` & `npm run build` (`clients/desktop`): **PASSED** (2/2 Vitest, clean Vite build).
 - Playwright responsive audit (`320px`..`1280px`, Dark & Light themes, all 4 views): **PASSED** (zero horizontal overflow, zero console errors).
 - `target\release\fastdrop-cli.exe` (`SHA256=90C2945B9D8A64E2161FBE2C9970B3C26CFE93007A80E61E3759A27A888AECD1`) — verified `diagnostics` & `benchmark` (`50 MB in 0.192s = 259.79 MB/s`).
-- `target\release\fastdrop-desktop.exe` (`SHA256=CA646F01CF11B98737AF36F5543065B05D63DE9F6193B89AF6B12748BD018513`).
+- `target\release\fastdrop-desktop.exe` (`SHA256=BA7B88200C4FB35FA896A77D0C9FA3D519D7001D3B855E925F5753AFA8E51E12`).
 - `clients\desktop\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` (`SHA256=C63B932BFC917F13AB7B79BA08B18C2D8FD7D9D29BA2484BD3546BEE5EDB21D0`).
 
 ## 3. Remaining External Verification

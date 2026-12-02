@@ -42,10 +42,10 @@ npm run build
 
 ```powershell
 cd D:\NEW_PROJECT\clients\desktop
-npm run build
+npx tauri build --no-bundle -- --features custom-protocol
 
 cd D:\NEW_PROJECT
-cargo build --release -p fastdrop-cli -p fastdrop-desktop
+cargo build --release -p fastdrop-cli
 ```
 
 Output binaries:
