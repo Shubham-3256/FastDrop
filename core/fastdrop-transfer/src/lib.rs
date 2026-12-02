@@ -1377,7 +1377,7 @@ impl Default for TransferDispatchOptions {
     fn default() -> Self {
         Self {
             protocol: fastdrop_protocol::TransferProtocolMode::Auto,
-            max_streams: 4,
+            max_streams: 1,
         }
     }
 }
