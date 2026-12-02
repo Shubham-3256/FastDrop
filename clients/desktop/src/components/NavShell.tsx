@@ -163,14 +163,15 @@ export function NavShell({
         {/* Minimal Sticky Top Header */}
         <header className="safe-top shrink-0 border-b border-[var(--border)] bg-[var(--bg)] px-4 pb-3 md:flex md:h-16 md:items-center md:justify-between md:px-8 md:py-0">
           <div className="flex items-center justify-between gap-3 md:w-full">
-            <div className="flex min-w-0 items-center gap-3">
+            <div className="flex min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap">
               <BrandWordmark size="sm" />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <div
-                className="inline-flex max-w-[160px] items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] sm:max-w-[260px]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[12px] text-[var(--text-secondary)] sm:h-auto sm:w-auto sm:max-w-[260px] sm:gap-2 sm:px-3 sm:py-1.5"
                 title={deviceInfo?.alias ?? "Device"}
+                aria-label={deviceInfo?.alias ?? "Device status"}
               >
                 {isOnline ? (
                   <span
@@ -180,7 +181,7 @@ export function NavShell({
                 ) : (
                   <WifiOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.75} />
                 )}
-                <span className="truncate font-medium text-[var(--text-primary)]">
+                <span className="hidden truncate font-medium text-[var(--text-primary)] sm:inline">
                   {deviceInfo?.alias ?? "This device"}
                 </span>
                 {isOnline && (
