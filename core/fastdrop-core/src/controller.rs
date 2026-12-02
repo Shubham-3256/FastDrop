@@ -4,8 +4,8 @@
 use crate::db::{AppSettingsRecord, LocalDatabase, TransferHistoryRecord, TrustedDeviceRecord};
 use fastdrop_crypto::DeviceTlsIdentity;
 use fastdrop_discovery::{
-    detect_active_interfaces, DiscoveryDiagnostics, DiscoveryService, LocalDiscoveryProfile,
-    NetworkInterfaceInfo, PeerInfo, DEFAULT_PEER_TTL_SECONDS,
+    collect_lan_probe_candidates, detect_active_interfaces, DiscoveryDiagnostics, DiscoveryService,
+    LocalDiscoveryProfile, NetworkInterfaceInfo, PeerInfo, DEFAULT_PEER_TTL_SECONDS,
 };
 use fastdrop_observability::{init_tracing, LogEntry, LogLevel, MetricsCollector};
 use fastdrop_protocol::{
@@ -138,13 +138,14 @@ pub struct FastDropController {
     identity: Arc<DeviceTlsIdentity>,
     device_id: String,
     settings: Mutex<AppSettingsRecord>,
-    discovery: DiscoveryService,
+    discovery: Arc<DiscoveryService>,
     server: Arc<TransferServer>,
     gateway: Arc<BrowserGatewayServer>,
     metrics: MetricsCollector,
     snapshot: Arc<Mutex<TransferProgressSnapshot>>,
     is_paused: Arc<AtomicBool>,
     is_cancelled: Arc<AtomicBool>,
+    lan_scan_in_flight: Arc<AtomicBool>,
     events_tx: broadcast::Sender<TransferEvent>,
 }
 
@@ -245,13 +246,14 @@ impl FastDropController {
             identity,
             device_id,
             settings: Mutex::new(settings),
-            discovery,
+            discovery: Arc::new(discovery),
             server,
             gateway,
             metrics,
             snapshot,
             is_paused: Arc::new(AtomicBool::new(false)),
             is_cancelled: Arc::new(AtomicBool::new(false)),
+            lan_scan_in_flight: Arc::new(AtomicBool::new(false)),
             events_tx,
         };
 
@@ -498,6 +500,9 @@ impl FastDropController {
                 let _ = gw.start(gw_port).await;
             });
         }
+
+        self.spawn_lan_https_probe();
+        self.spawn_peer_keepalive_loop();
         Ok(())
     }
 
@@ -519,6 +524,154 @@ impl FastDropController {
 
     pub fn refresh_discovery(&self) {
         self.discovery.trigger_announce();
+        self.spawn_lan_https_probe();
+    }
+
+    fn spawn_lan_https_probe(&self) {
+        if self
+            .lan_scan_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let scan_flag = Arc::clone(&self.lan_scan_in_flight);
+        let discovery = Arc::clone(&self.discovery);
+        let self_device_id = self.device_id.clone();
+        let transfer_port = self
+            .settings
+            .lock()
+            .map_or(DEFAULT_TRANSFER_PORT, |s| s.transfer_port);
+
+        self.rt_handle.spawn(async move {
+            let candidates = collect_lan_probe_candidates();
+            let sem = Arc::new(tokio::sync::Semaphore::new(64));
+            let mut handles = Vec::with_capacity(candidates.len());
+
+            for ip in candidates {
+                let permit_sem = Arc::clone(&sem);
+                let disc = Arc::clone(&discovery);
+                let my_id = self_device_id.clone();
+                handles.push(tokio::spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire_owned().await else {
+                        return;
+                    };
+                    let addr = SocketAddr::new(IpAddr::V4(ip), transfer_port);
+                    if let Ok(Ok(stream)) = tokio::time::timeout(
+                        Duration::from_millis(320),
+                        tokio::net::TcpStream::connect(addr),
+                    )
+                    .await
+                    {
+                        drop(stream);
+                        if let Ok(info) = probe_peer_device(addr).await {
+                            if info.device_id != my_id {
+                                let peer = PeerInfo::new(
+                                    info.device_id,
+                                    info.alias,
+                                    info.platform,
+                                    info.port,
+                                    info.fingerprint,
+                                    ip.to_string(),
+                                );
+                                disc.register_verified_peer(peer);
+                            }
+                        }
+                    }
+                }));
+            }
+
+            for h in handles {
+                let _ = h.await;
+            }
+            scan_flag.store(false, Ordering::Release);
+        });
+    }
+
+    fn spawn_peer_keepalive_loop(&self) {
+        let discovery = Arc::clone(&self.discovery);
+        let scan_flag = Arc::clone(&self.lan_scan_in_flight);
+        let self_device_id = self.device_id.clone();
+        let transfer_port = self
+            .settings
+            .lock()
+            .map_or(DEFAULT_TRANSFER_PORT, |s| s.transfer_port);
+
+        self.rt_handle.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                if !discovery.diagnostics().running {
+                    continue;
+                }
+                let peers = discovery
+                    .registry()
+                    .active_peers(Duration::from_secs(DEFAULT_PEER_TTL_SECONDS));
+                if peers.is_empty() {
+                    if scan_flag
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let candidates = collect_lan_probe_candidates();
+                        let sem = Arc::new(tokio::sync::Semaphore::new(64));
+                        let mut handles = Vec::with_capacity(candidates.len());
+                        for ip in candidates {
+                            let permit_sem = Arc::clone(&sem);
+                            let disc = Arc::clone(&discovery);
+                            let my_id = self_device_id.clone();
+                            handles.push(tokio::spawn(async move {
+                                let Ok(_permit) = permit_sem.acquire_owned().await else {
+                                    return;
+                                };
+                                let addr = SocketAddr::new(IpAddr::V4(ip), transfer_port);
+                                if let Ok(Ok(stream)) = tokio::time::timeout(
+                                    Duration::from_millis(320),
+                                    tokio::net::TcpStream::connect(addr),
+                                )
+                                .await
+                                {
+                                    drop(stream);
+                                    if let Ok(info) = probe_peer_device(addr).await {
+                                        if info.device_id != my_id {
+                                            let peer = PeerInfo::new(
+                                                info.device_id,
+                                                info.alias,
+                                                info.platform,
+                                                info.port,
+                                                info.fingerprint,
+                                                ip.to_string(),
+                                            );
+                                            disc.register_verified_peer(peer);
+                                        }
+                                    }
+                                }
+                            }));
+                        }
+                        for h in handles {
+                            let _ = h.await;
+                        }
+                        scan_flag.store(false, Ordering::Release);
+                    }
+                } else {
+                    for peer in peers {
+                        if let Ok(ip) = peer.primary_ip.parse::<IpAddr>() {
+                            let addr = SocketAddr::new(ip, peer.port);
+                            if let Ok(info) = probe_peer_device(addr).await {
+                                if info.device_id != self_device_id {
+                                    discovery.register_verified_peer(PeerInfo::new(
+                                        info.device_id,
+                                        info.alias,
+                                        info.platform,
+                                        info.port,
+                                        info.fingerprint,
+                                        ip.to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     pub fn stop_discovery(&self) {
@@ -562,7 +715,7 @@ impl FastDropController {
             info.fingerprint,
             socket_addr.ip().to_string(),
         );
-        self.discovery.registry().insert_manual_peer(peer.clone());
+        self.discovery.register_verified_peer(peer.clone());
         Ok(peer)
     }
 
@@ -988,6 +1141,10 @@ impl FastDropController {
             hints.push(format!(
                 "UDP discovery on port {} reported an issue. Use Manual IP connection if router client isolation or firewall blocks multicast/broadcast.",
                 settings.discovery_port
+            ));
+        } else if disc.packets_sent > 0 && disc.packets_received == 0 {
+            hints.push(String::from(
+                "Outbound discovery beacons sent, but 0 received. On Windows, run scripts/setup_firewall.bat as Administrator or allow FastDrop in Windows Defender Firewall.",
             ));
         }
         if disc

@@ -33,12 +33,18 @@ echo [+] Adding rule for FastDrop 2.0 Optional Browser Gateway (Port 53319 TCP).
 netsh advfirewall firewall delete rule name="FastDrop 2.0 Browser Gateway" >nul 2>&1
 netsh advfirewall firewall add rule name="FastDrop 2.0 Browser Gateway" dir=in action=allow protocol=TCP localport=53319 profile=any >nul
 
-echo [+] Adding application rule for FastDrop.exe if present...
+echo [+] Adding application rules for FastDrop executables if present...
 set "EXE_PATH=%~dp0..\FastDrop.exe"
 if exist "%EXE_PATH%" (
     netsh advfirewall firewall delete rule name="FastDrop Application" >nul 2>&1
     netsh advfirewall firewall add rule name="FastDrop Application" dir=in action=allow program="%EXE_PATH%" profile=any enable=yes >nul
     echo [+] FastDrop.exe whitelisted.
+)
+set "DESKTOP_EXE_PATH=%~dp0..\target\release\fastdrop-desktop.exe"
+if exist "%DESKTOP_EXE_PATH%" (
+    netsh advfirewall firewall delete rule name="FastDrop Desktop Application" >nul 2>&1
+    netsh advfirewall firewall add rule name="FastDrop Desktop Application" dir=in action=allow program="%DESKTOP_EXE_PATH%" profile=any enable=yes >nul
+    echo [+] fastdrop-desktop.exe whitelisted.
 )
 
 echo.

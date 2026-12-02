@@ -10,6 +10,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
@@ -47,6 +48,7 @@ pub struct NetworkInterfaceInfo {
 /// Enumerate real active non-loopback IPv4 network interfaces on the host OS.
 /// Never fabricates fallback or hardcoded IP addresses.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn detect_active_interfaces() -> Vec<NetworkInterfaceInfo> {
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -78,6 +80,11 @@ pub fn detect_active_interfaces() -> Vec<NetworkInterfaceInfo> {
             "tun",
             "tap",
             "pseudo",
+            "rmnet",
+            "ccmni",
+            "clat",
+            "pdp_ip",
+            "dummy",
         ]
         .iter()
         .any(|kw| name_lower.contains(kw));
@@ -87,11 +94,18 @@ pub fn detect_active_interfaces() -> Vec<NetworkInterfaceInfo> {
             || ip_str.starts_with("192.168.43.")
             || ip_str.starts_with("192.168.137.")
             || name_lower.contains("hotspot")
-            || name_lower.contains("wi-fi direct");
+            || name_lower.contains("wi-fi direct")
+            || name_lower.contains("ap0")
+            || name_lower.contains("swlan")
+            || name_lower.contains("softap");
 
         let hotspot_type = if ip_str.starts_with("172.20.10.") {
             Some(String::from("iPhone Personal Hotspot"))
-        } else if ip_str.starts_with("192.168.43.") {
+        } else if ip_str.starts_with("192.168.43.")
+            || name_lower.contains("ap0")
+            || name_lower.contains("swlan")
+            || name_lower.contains("softap")
+        {
             Some(String::from("Android Mobile Hotspot"))
         } else if ip_str.starts_with("192.168.137.") {
             Some(String::from("Windows Mobile Hotspot"))
@@ -104,7 +118,10 @@ pub fn detect_active_interfaces() -> Vec<NetworkInterfaceInfo> {
         let mut priority = 10_i32;
         if ip_str.starts_with("172.20.10.") {
             priority += 60;
-        } else if ip_str.starts_with("192.168.43.") || ip_str.starts_with("192.168.137.") {
+        } else if is_hotspot
+            || ip_str.starts_with("192.168.43.")
+            || ip_str.starts_with("192.168.137.")
+        {
             priority += 55;
         }
         if name_lower.contains("wi-fi")
@@ -254,10 +271,49 @@ impl PeerRegistry {
         }
     }
 
-    pub fn insert_manual_peer(&self, peer: PeerInfo) {
-        if let Ok(mut guard) = self.peers.lock() {
-            guard.insert(peer.device_id.clone(), peer);
+    /// Insert or refresh a verified peer (e.g. from manual IP or HTTPS LAN probe).
+    /// Returns `true` if this peer is new or its endpoint/metadata changed.
+    #[must_use]
+    pub fn upsert_verified_peer(&self, mut peer: PeerInfo) -> bool {
+        if peer.device_id.is_empty() {
+            return false;
         }
+        peer.last_seen_epoch_ms = current_time_epoch_ms();
+        let endpoint = format!("{}:{}", peer.primary_ip, peer.port);
+        let Ok(mut guard) = self.peers.lock() else {
+            return false;
+        };
+        if let Some(existing) = guard.get_mut(&peer.device_id) {
+            let changed = existing.alias != peer.alias
+                || existing.port != peer.port
+                || existing.fingerprint != peer.fingerprint
+                || existing.primary_ip != peer.primary_ip
+                || !existing.addresses.contains(&endpoint);
+
+            existing.alias = peer.alias;
+            existing.platform = peer.platform;
+            existing.port = peer.port;
+            existing.fingerprint = peer.fingerprint;
+            existing.capabilities = peer.capabilities;
+            existing.last_seen_epoch_ms = peer.last_seen_epoch_ms;
+            if !peer.primary_ip.is_empty() {
+                existing.primary_ip = peer.primary_ip;
+            }
+            if !existing.addresses.contains(&endpoint) {
+                existing.addresses.push(endpoint);
+            }
+            changed
+        } else {
+            if !peer.addresses.contains(&endpoint) {
+                peer.addresses.push(endpoint);
+            }
+            guard.insert(peer.device_id.clone(), peer);
+            true
+        }
+    }
+
+    pub fn insert_manual_peer(&self, peer: PeerInfo) {
+        let _ = self.upsert_verified_peer(peer);
     }
 
     #[must_use]
@@ -314,11 +370,14 @@ impl PeerRegistry {
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryDiagnostics {
     pub running: bool,
-    pub udp_port: u16,
+    pub discovery_port: u16,
     pub multicast_group: String,
+    pub multicast_joined: bool,
     pub active_interfaces: Vec<NetworkInterfaceInfo>,
     pub last_error: Option<String>,
     pub active_peer_count: usize,
+    pub packets_sent: u64,
+    pub packets_received: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +396,10 @@ pub struct DiscoveryService {
     registry: PeerRegistry,
     last_error: Arc<Mutex<Option<String>>>,
     running: Arc<Mutex<bool>>,
+    force_announce: Arc<AtomicBool>,
+    multicast_joined: Arc<AtomicBool>,
+    packets_sent: Arc<AtomicU64>,
+    packets_received: Arc<AtomicU64>,
     notify_announce: Arc<Notify>,
     peers_changed_tx: broadcast::Sender<Vec<PeerInfo>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -351,6 +414,10 @@ impl DiscoveryService {
             registry: PeerRegistry::new(),
             last_error: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(false)),
+            force_announce: Arc::new(AtomicBool::new(true)),
+            multicast_joined: Arc::new(AtomicBool::new(false)),
+            packets_sent: Arc::new(AtomicU64::new(0)),
+            packets_received: Arc::new(AtomicU64::new(0)),
             notify_announce: Arc::new(Notify::new()),
             peers_changed_tx: tx,
             tasks: Mutex::new(Vec::new()),
@@ -367,14 +434,26 @@ impl DiscoveryService {
         self.peers_changed_tx.subscribe()
     }
 
+    /// Insert or refresh a verified HTTPS/manual peer and notify UI subscribers immediately.
+    pub fn register_verified_peer(&self, peer: PeerInfo) {
+        if self.registry.upsert_verified_peer(peer) {
+            let _ = self.peers_changed_tx.send(
+                self.registry
+                    .active_peers(Duration::from_secs(DEFAULT_PEER_TTL_SECONDS)),
+            );
+        }
+    }
+
     pub fn update_alias(&self, new_alias: String) {
         if let Ok(mut guard) = self.profile.lock() {
             guard.alias = new_alias;
         }
+        self.force_announce.store(true, Ordering::Relaxed);
         self.notify_announce.notify_one();
     }
 
     pub fn trigger_announce(&self) {
+        self.force_announce.store(true, Ordering::Relaxed);
         self.notify_announce.notify_one();
     }
 
@@ -387,6 +466,7 @@ impl DiscoveryService {
         {
             let mut running = self.running.lock().map_err(|e| e.to_string())?;
             if *running {
+                self.force_announce.store(true, Ordering::Relaxed);
                 self.notify_announce.notify_one();
                 return Ok(());
             }
@@ -394,7 +474,7 @@ impl DiscoveryService {
         }
 
         let profile_snap = self.profile.lock().map_err(|e| e.to_string())?.clone();
-        let std_sock =
+        let (std_sock, joined_mcast) =
             build_multicast_udp_socket(profile_snap.discovery_port, profile_snap.multicast_addr)
                 .map_err(|e| {
                     let msg = format!(
@@ -409,6 +489,9 @@ impl DiscoveryService {
                     }
                     msg
                 })?;
+
+        self.multicast_joined.store(joined_mcast, Ordering::Relaxed);
+        self.force_announce.store(true, Ordering::Relaxed);
 
         let recv_sock = Arc::new(
             UdpSocket::from_std(std_sock).map_err(|e| format!("Tokio UDP socket error: {e}"))?,
@@ -444,6 +527,8 @@ impl DiscoveryService {
         let rx_tx = self.peers_changed_tx.clone();
         let rx_running = Arc::clone(&self.running);
         let rx_err = Arc::clone(&self.last_error);
+        let rx_recv_count = Arc::clone(&self.packets_received);
+        let rx_sent_count = Arc::clone(&self.packets_sent);
 
         tokio::spawn(async move {
             let mut buf = [0_u8; MAX_BEACON_BYTES];
@@ -464,6 +549,7 @@ impl DiscoveryService {
                                     continue;
                                 }
                             }
+                            rx_recv_count.fetch_add(1, Ordering::Relaxed);
                             let changed = rx_registry.upsert_from_announcement(&ann, src.ip());
                             if changed {
                                 let _ =
@@ -484,11 +570,17 @@ impl DiscoveryService {
                                         capabilities: DiscoveryCapabilities::default(),
                                     };
                                     if let Ok(bytes) = serde_json::to_vec(&reply) {
-                                        let _ = rx_send_sock.send_to(&bytes, src).await;
+                                        if rx_sock.send_to(&bytes, src).await.is_ok()
+                                            || rx_send_sock.send_to(&bytes, src).await.is_ok()
+                                        {
+                                            rx_sent_count.fetch_add(1, Ordering::Relaxed);
+                                        }
                                         let std_target =
                                             SocketAddr::new(src.ip(), p.discovery_port);
-                                        if std_target != src {
-                                            let _ = rx_send_sock.send_to(&bytes, std_target).await;
+                                        if std_target != src
+                                            && rx_sock.send_to(&bytes, std_target).await.is_ok()
+                                        {
+                                            rx_sent_count.fetch_add(1, Ordering::Relaxed);
                                         }
                                     }
                                 }
@@ -515,18 +607,24 @@ impl DiscoveryService {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn spawn_announcer_task(
         &self,
         tx_rx_sock: Arc<UdpSocket>,
         tx_sock: Arc<UdpSocket>,
     ) -> JoinHandle<()> {
         let tx_profile = Arc::clone(&self.profile);
+        let tx_registry = self.registry.clone();
         let tx_running = Arc::clone(&self.running);
         let tx_notify = Arc::clone(&self.notify_announce);
+        let tx_force = Arc::clone(&self.force_announce);
+        let tx_mcast_joined = Arc::clone(&self.multicast_joined);
+        let tx_sent_count = Arc::clone(&self.packets_sent);
         let tx_err = Arc::clone(&self.last_error);
 
         tokio::spawn(async move {
-            let mut known_ips: HashSet<String> = HashSet::new();
+            let mut known_ips: HashSet<Ipv4Addr> = HashSet::new();
+            let mut iface_sockets: HashMap<Ipv4Addr, Arc<UdpSocket>> = HashMap::new();
             let mut tick = 0_u64;
             loop {
                 if !tx_running.lock().is_ok_and(|g| *g) {
@@ -534,15 +632,33 @@ impl DiscoveryService {
                 }
 
                 let ifaces = detect_active_interfaces();
-                let current_ips: HashSet<String> = ifaces.iter().map(|i| i.ip.clone()).collect();
+                let current_ips: HashSet<Ipv4Addr> = ifaces
+                    .iter()
+                    .filter(|i| !i.is_virtual)
+                    .filter_map(|i| i.ip.parse::<Ipv4Addr>().ok())
+                    .collect();
                 if current_ips != known_ips {
-                    known_ips = current_ips;
+                    known_ips = current_ips.clone();
+                    iface_sockets.retain(|ip, _| current_ips.contains(ip));
+                    for ip in &current_ips {
+                        if !iface_sockets.contains_key(ip) {
+                            if let Ok(std_iface_sock) = build_interface_sender_socket(*ip) {
+                                if let Ok(async_sock) = UdpSocket::from_std(std_iface_sock) {
+                                    iface_sockets.insert(*ip, Arc::new(async_sock));
+                                }
+                            }
+                        }
+                    }
                     if let Some(p) = tx_profile.lock().ok().map(|g| g.clone()) {
-                        rejoin_multicast_interfaces(&tx_rx_sock, p.multicast_addr, &ifaces);
+                        let joined =
+                            rejoin_multicast_interfaces(&tx_rx_sock, p.multicast_addr, &ifaces);
+                        tx_mcast_joined.store(joined, Ordering::Relaxed);
                     }
                 }
 
                 if let Some(p) = tx_profile.lock().ok().map(|g| g.clone()) {
+                    let forced = tx_force.swap(false, Ordering::Relaxed);
+                    let solicit_reply = forced || tick < 5 || tick % 5 == 0;
                     let ann = DiscoveryAnnouncement {
                         protocol_version: String::from(PROTOCOL_VERSION),
                         device_id: p.device_id.clone(),
@@ -550,29 +666,82 @@ impl DiscoveryService {
                         platform: p.platform,
                         port: p.transfer_port,
                         fingerprint: p.fingerprint.clone(),
-                        announce: tick < 3,
+                        announce: solicit_reply,
                         capabilities: DiscoveryCapabilities::default(),
                     };
                     tick = tick.wrapping_add(1);
 
                     if let Ok(payload) = serde_json::to_vec(&ann) {
-                        let targets =
-                            collect_discovery_targets(&ifaces, p.multicast_addr, p.discovery_port);
-                        let mut any_sent = false;
-                        for target in targets {
-                            if tx_sock.send_to(&payload, target).await.is_ok() {
-                                any_sent = true;
+                        let mut sent_this_tick = 0_u64;
+
+                        // Send multicast, directed subnet broadcast, and limited broadcast out of EVERY
+                        // physical/hotspot IPv4 interface so multi-NIC / cellular+Wi-Fi hosts don't route
+                        // announcements solely through a virtual or default interface.
+                        for iface in ifaces.iter().filter(|i| !i.is_virtual) {
+                            let Ok(iface_ip) = iface.ip.parse::<Ipv4Addr>() else {
+                                continue;
+                            };
+                            let sender = iface_sockets.get(&iface_ip).unwrap_or(&tx_sock);
+                            let mcast_target = SocketAddr::V4(SocketAddrV4::new(
+                                p.multicast_addr,
+                                p.discovery_port,
+                            ));
+                            if sender.send_to(&payload, mcast_target).await.is_ok() {
+                                sent_this_tick += 1;
+                            }
+                            if let Some(ref bcast_str) = iface.broadcast {
+                                if let Ok(bcast_ip) = bcast_str.parse::<Ipv4Addr>() {
+                                    let bcast_target = SocketAddr::V4(SocketAddrV4::new(
+                                        bcast_ip,
+                                        p.discovery_port,
+                                    ));
+                                    if sender.send_to(&payload, bcast_target).await.is_ok() {
+                                        sent_this_tick += 1;
+                                    }
+                                }
+                            }
+                            let global_bcast = SocketAddr::V4(SocketAddrV4::new(
+                                Ipv4Addr::BROADCAST,
+                                p.discovery_port,
+                            ));
+                            if sender.send_to(&payload, global_bcast).await.is_ok() {
+                                sent_this_tick += 1;
                             }
                         }
-                        if !any_sent && ifaces.is_empty() {
+
+                        if ifaces.iter().all(|i| i.is_virtual) {
+                            let mcast_target = SocketAddr::V4(SocketAddrV4::new(
+                                p.multicast_addr,
+                                p.discovery_port,
+                            ));
+                            if tx_sock.send_to(&payload, mcast_target).await.is_ok() {
+                                sent_this_tick += 1;
+                            }
+                        }
+
+                        for peer in
+                            tx_registry.active_peers(Duration::from_secs(DEFAULT_PEER_TTL_SECONDS))
+                        {
+                            if let Ok(peer_ip) = peer.primary_ip.parse::<IpAddr>() {
+                                let target = SocketAddr::new(peer_ip, p.discovery_port);
+                                if tx_rx_sock.send_to(&payload, target).await.is_ok()
+                                    || tx_sock.send_to(&payload, target).await.is_ok()
+                                {
+                                    sent_this_tick += 1;
+                                }
+                            }
+                        }
+
+                        if sent_this_tick > 0 {
+                            tx_sent_count.fetch_add(sent_this_tick, Ordering::Relaxed);
+                            if let Ok(mut g) = tx_err.lock() {
+                                *g = None;
+                            }
+                        } else if ifaces.is_empty() {
                             if let Ok(mut g) = tx_err.lock() {
                                 *g = Some(String::from(
                                     "No active local network interface detected.",
                                 ));
-                            }
-                        } else if any_sent {
-                            if let Ok(mut g) = tx_err.lock() {
-                                *g = None;
                             }
                         }
                     }
@@ -609,48 +778,89 @@ impl DiscoveryService {
             .len();
         DiscoveryDiagnostics {
             running,
-            udp_port: p
+            discovery_port: p
                 .as_ref()
                 .map_or(DEFAULT_DISCOVERY_PORT, |x| x.discovery_port),
             multicast_group: p.map_or_else(
                 || String::from(DEFAULT_MULTICAST_ADDR),
                 |x| x.multicast_addr.to_string(),
             ),
+            multicast_joined: self.multicast_joined.load(Ordering::Relaxed),
             active_interfaces: detect_active_interfaces(),
             last_error,
             active_peer_count,
+            packets_sent: self.packets_sent.load(Ordering::Relaxed),
+            packets_received: self.packets_received.load(Ordering::Relaxed),
         }
     }
 }
 
-fn collect_discovery_targets(
-    ifaces: &[NetworkInterfaceInfo],
-    multicast_addr: Ipv4Addr,
-    discovery_port: u16,
-) -> Vec<SocketAddr> {
-    let mut targets = Vec::new();
-    targets.push(SocketAddr::V4(SocketAddrV4::new(
-        multicast_addr,
-        discovery_port,
-    )));
-    for iface in ifaces {
-        if let Some(ref bcast_str) = iface.broadcast {
-            if let Ok(bcast_ip) = bcast_str.parse::<Ipv4Addr>() {
-                targets.push(SocketAddr::V4(SocketAddrV4::new(bcast_ip, discovery_port)));
+/// Enumerate candidate IPv4 peers on local non-virtual private subnets (strictly capped to the
+/// local `/24` window per adapter + gateway `.1`), never inventing remote or internet hosts.
+#[must_use]
+pub fn collect_lan_probe_candidates() -> Vec<Ipv4Addr> {
+    let ifaces = detect_active_interfaces();
+    let own_ips: HashSet<Ipv4Addr> = ifaces
+        .iter()
+        .filter_map(|i| i.ip.parse::<Ipv4Addr>().ok())
+        .collect();
+
+    let mut priority_gateways = Vec::new();
+    let mut subnet_hosts = Vec::new();
+    let mut seen = HashSet::new();
+
+    for iface in ifaces.iter().filter(|i| !i.is_virtual) {
+        let Ok(ip) = iface.ip.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if !ip.is_private() {
+            continue;
+        }
+        let mask_u32 = iface
+            .netmask
+            .as_deref()
+            .and_then(|m| m.parse::<Ipv4Addr>().ok())
+            .map_or(0xFFFF_FF00_u32, u32::from);
+
+        let ip_u32 = u32::from(ip);
+        let super_net = ip_u32 & mask_u32;
+        let super_gw = Ipv4Addr::from(super_net | 1);
+        if !own_ips.contains(&super_gw) && seen.insert(super_gw) {
+            priority_gateways.push(super_gw);
+        }
+
+        let effective_mask = if !mask_u32 >= 256 {
+            0xFFFF_FF00_u32
+        } else {
+            mask_u32
+        };
+        let net_base = ip_u32 & effective_mask;
+        let host_span = (!effective_mask).min(255);
+        if host_span < 2 {
+            continue;
+        }
+
+        let local_gw = Ipv4Addr::from(net_base | 1);
+        if !own_ips.contains(&local_gw) && seen.insert(local_gw) {
+            priority_gateways.push(local_gw);
+        }
+
+        for offset in 1..host_span {
+            let cand = Ipv4Addr::from(net_base | offset);
+            if !own_ips.contains(&cand) && seen.insert(cand) {
+                subnet_hosts.push(cand);
             }
         }
     }
-    targets.push(SocketAddr::V4(SocketAddrV4::new(
-        Ipv4Addr::BROADCAST,
-        discovery_port,
-    )));
-    targets
+
+    priority_gateways.extend(subnet_hosts);
+    priority_gateways
 }
 
 fn build_multicast_udp_socket(
     port: u16,
     multicast_addr: Ipv4Addr,
-) -> std::io::Result<std::net::UdpSocket> {
+) -> std::io::Result<(std::net::UdpSocket, bool)> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
     #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
@@ -665,17 +875,26 @@ fn build_multicast_udp_socket(
     let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
     sock.bind(&bind_addr.into())?;
 
-    let _ = sock.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED);
-    let _ = sock.join_multicast_v4(&multicast_addr, &Ipv4Addr::LOCALHOST);
+    let mut joined_any = false;
     for iface in detect_active_interfaces() {
         if !iface.is_virtual {
             if let Ok(ip) = iface.ip.parse::<Ipv4Addr>() {
-                let _ = sock.join_multicast_v4(&multicast_addr, &ip);
+                if sock.join_multicast_v4(&multicast_addr, &ip).is_ok() {
+                    joined_any = true;
+                }
             }
         }
     }
+    if !joined_any
+        && sock
+            .join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED)
+            .is_ok()
+    {
+        joined_any = true;
+    }
+    let _ = sock.join_multicast_v4(&multicast_addr, &Ipv4Addr::LOCALHOST);
 
-    Ok(sock.into())
+    Ok((sock.into(), joined_any))
 }
 
 fn build_sender_udp_socket() -> std::io::Result<std::net::UdpSocket> {
@@ -689,20 +908,42 @@ fn build_sender_udp_socket() -> std::io::Result<std::net::UdpSocket> {
     Ok(sock.into())
 }
 
+fn build_interface_sender_socket(local_ip: Ipv4Addr) -> std::io::Result<std::net::UdpSocket> {
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    sock.set_nonblocking(true)?;
+    sock.set_broadcast(true)?;
+    sock.set_multicast_loop_v4(true)?;
+    sock.set_multicast_ttl_v4(2)?;
+    let _ = sock.set_multicast_if_v4(&local_ip);
+    let bind_addr = SocketAddrV4::new(local_ip, 0);
+    sock.bind(&bind_addr.into())?;
+    Ok(sock.into())
+}
+
 fn rejoin_multicast_interfaces(
     sock: &UdpSocket,
     multicast_addr: Ipv4Addr,
     ifaces: &[NetworkInterfaceInfo],
-) {
-    let _ = sock.join_multicast_v4(multicast_addr, Ipv4Addr::UNSPECIFIED);
-    let _ = sock.join_multicast_v4(multicast_addr, Ipv4Addr::LOCALHOST);
+) -> bool {
+    let mut joined_any = false;
     for iface in ifaces {
         if !iface.is_virtual {
             if let Ok(ip) = iface.ip.parse::<Ipv4Addr>() {
-                let _ = sock.join_multicast_v4(multicast_addr, ip);
+                if sock.join_multicast_v4(multicast_addr, ip).is_ok() {
+                    joined_any = true;
+                }
             }
         }
     }
+    if !joined_any
+        && sock
+            .join_multicast_v4(multicast_addr, Ipv4Addr::UNSPECIFIED)
+            .is_ok()
+    {
+        joined_any = true;
+    }
+    let _ = sock.join_multicast_v4(multicast_addr, Ipv4Addr::LOCALHOST);
+    joined_any
 }
 
 #[cfg(test)]
@@ -748,6 +989,35 @@ mod tests {
             assert_ne!("127.0.0.1", iface.ip);
             assert!(!iface.ip.starts_with("169.254."));
         }
+    }
+
+    #[test]
+    fn collects_lan_probe_candidates_without_own_ips() {
+        let candidates = super::collect_lan_probe_candidates();
+        let own_ips: std::collections::HashSet<String> = detect_active_interfaces()
+            .into_iter()
+            .map(|i| i.ip)
+            .collect();
+        for c in candidates {
+            assert!(c.is_private());
+            assert!(!own_ips.contains(&c.to_string()));
+        }
+    }
+
+    #[test]
+    fn upsert_verified_peer_updates_existing_and_dedups() {
+        let registry = PeerRegistry::new();
+        let peer = super::PeerInfo::new(
+            String::from("peer-1"),
+            String::from("Phone"),
+            DeviceType::Android,
+            53317,
+            String::from("sha256:123"),
+            String::from("10.40.89.93"),
+        );
+        assert!(registry.upsert_verified_peer(peer.clone()));
+        assert!(!registry.upsert_verified_peer(peer));
+        assert_eq!(1, registry.active_peers(Duration::from_secs(10)).len());
     }
 
     #[tokio::test]
