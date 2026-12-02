@@ -24,3 +24,8 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+node_modules/
+clients/desktop/dist/
+clients/desktop/playwright-report/
+clients/desktop/test-results/

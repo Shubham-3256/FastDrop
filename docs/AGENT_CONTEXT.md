@@ -1,24 +1,23 @@
 # FastDrop 2.0 — Persistent Agent Context
 
 **Last Updated:** 2026-12-02  
-**Current Phase:** Phases 1–5, 8, 9 **VERIFIED**; entering **Phase 6 (React + TypeScript + Vite + Tailwind UI Redesign)**
+**Status:** Phases 1–10 & 12–14 Completed & Single-Host Verified; Physical Two-Device Hardware Tests Pending Physical Android/Second-Host Availability
 
 ---
 
-## 1. Current Architecture (Verified Rust Core)
-- **Rust Workspace (`Cargo.toml`)**: 16 members unified under `FastDropController` (`core/fastdrop-core`), `Tokio`, `Axum 0.8`, `Reqwest 0.12`, `Rustls 0.23`, `Socket2`, `rusqlite 0.32`, `Tracing`.
-- **Tauri v2 Desktop/Mobile Host (`clients/desktop/src-tauri/src/lib.rs`)**: Exposes unified IPC commands (`get_device_info`, `pick_files`, `pick_folder`, `send_to_peer`, `accept_offer`, `reject_offer`, `pause_transfer`, `resume_transfer`, `cancel_transfer`, `get_diagnostics`, `get_gateway_status`, etc.) and emits `fastdrop://transfer-event` & `fastdrop://peers-updated`.
-- **Retired Legacy Servers**: `clients/desktop/src-tauri/src/embedded_server.rs` and `server.js` removed after verifying pure-Rust HTTPS `/v1/*` and optional `BrowserGatewayServer` parity.
-- **Frontend (`web-client/` -> migrating to `clients/desktop/src/`)**: Phase 6 builds React + TypeScript + Vite + Tailwind CSS + Zustand + Lucide + Motion in `clients/desktop`.
+## 1. Final Implemented Architecture
+- **Rust Core (`core/fastdrop-*`)**: `FastDropController`, Tokio, Axum 0.8, Reqwest 0.12, Rustls 0.23 (`ring` + `rcgen`), Socket2 (`224.0.0.167:53318` + broadcast), `if-addrs`, `rusqlite 0.32`, `Tracing`, and optional `BrowserGatewayServer` (`:53319`).
+- **Frontend (`clients/desktop/src/`)**: React 19 + TypeScript + Vite 7 + Tailwind CSS v4 + Zustand + Lucide + Motion + `qrcode` + `jsqr`, compiled cleanly to `clients/desktop/dist` and embedded in `fastdrop-desktop.exe`.
+- **Android Native (`clients/desktop/src-tauri/gen/android/`)**: `MainActivity.kt` (`MulticastLock`, SAF `ACTION_OPEN_DOCUMENT` / `ACTION_OPEN_DOCUMENT_TREE` streaming stage bridge), `FastDropTransferService.kt` (`dataSync` foreground service), updated `AndroidManifest.xml`, compiled into `app-universal-debug.apk`.
+- **Legacy Removed**: `embedded_server.rs`, `server.js`, `web-client/`, `build-frontend.js` cleanly retired.
 
-## 2. Verified Checks (Latest Run)
-- `cargo fmt --all -- --check`: **PASSED** (exit 0)
-- `cargo clippy --workspace --all-targets -- -D warnings`: **PASSED** (exit 0)
-- `cargo test --workspace`: **PASSED** (exit 0 across all unit, integration, security, pause/resume, duplicate policy, and browser gateway tests)
-- Updated `scripts/check.ps1` (WinLibs GNU toolchain fallback) & `scripts/setup_firewall.bat` (TCP `53317`, UDP `53318`, TCP `53319`).
+## 2. Verified Checks & Build Artifacts
+- `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1`: **PASSED** (exit 0: `fmt`, `clippy --all-targets -- -D warnings`, `cargo test --workspace`).
+- `npm test` & `npm run build` (`clients/desktop`): **PASSED** (2/2 Vitest, clean Vite build).
+- Playwright responsive audit (`320px`..`1280px`, Dark & Light themes, all 4 views): **PASSED** (zero horizontal overflow, zero console errors).
+- `target\release\fastdrop-cli.exe` (`SHA256=90C2945B9D8A64E2161FBE2C9970B3C26CFE93007A80E61E3759A27A888AECD1`) — verified `diagnostics` & `benchmark` (`50 MB in 0.192s = 259.79 MB/s`).
+- `target\release\fastdrop-desktop.exe` (`SHA256=CA646F01CF11B98737AF36F5543065B05D63DE9F6193B89AF6B12748BD018513`).
+- `clients\desktop\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` (`SHA256=C63B932BFC917F13AB7B79BA08B18C2D8FD7D9D29BA2484BD3546BEE5EDB21D0`).
 
-## 3. Exact Next Actions
-1. Scaffold and build the React + TypeScript + Vite + Tailwind CSS + Zustand + Lucide + Motion frontend in `clients/desktop`.
-2. Update `clients/desktop/src-tauri/tauri.conf.json` (`frontendDist: "../dist"`, `beforeDevCommand`, `beforeBuildCommand`) and `capabilities/default.json`.
-3. Verify frontend with `npm run build`, Vitest unit/UI tests, and Playwright responsive checks (`320px`, `360px`, `390px`, `430px`, tablet, desktop).
-4. Execute Phase 7 Windows & Android builds/integrations, Phase 12 benchmarks, and Phase 13–14 release packaging & documentation.
+## 3. Remaining External Verification
+- Install `app-universal-debug.apk` on a physical Android device over USB/Wi-Fi (`adb install`) and run the two-device verification checklist in `docs/PLATFORM_COMPATIBILITY.md` alongside `fastdrop-desktop.exe`.

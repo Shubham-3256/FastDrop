@@ -1,27 +1,28 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "fastdrop-desktop",
-  "version": "0.1.0",
+  "productName": "FastDrop",
+  "version": "2.0.0",
   "identifier": "com.fastdrop.app",
   "build": {
-    "frontendDist": "../../../web-client"
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "label": "main",
-        "title": "FastDrop - Offline File Transfer",
-        "width": 960,
-        "height": 720,
-        "center": true,
-        "focus": true,
-        "resizable": true,
-        "fullscreen": false
+        "title": "FastDrop",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 340,
+        "minHeight": 540,
+        "resizable": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' http: https: ws:"
     }
   },
   "bundle": {
@@ -33,9 +34,6 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ],
-    "android": {
-      "debugApplicationIdSuffix": ".debug"
-    }
+    ]
   }
 }

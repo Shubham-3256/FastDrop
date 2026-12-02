@@ -1,64 +1,25 @@
-# FASTDROP Project Progress
+# FastDrop 2.0 — Engineering Progress Log
 
-Last updated: 2026-10-07
-
-## Current Status
-
-FASTDROP is fully implemented, verified, and ready for production release. All development phases—from Phase 0 Architecture and Requirements through Phase 13 Integration, Security Fuzzing, Throughput Benchmarking, and Client Packaging—have been successfully executed with zero warnings (`-D warnings`) and zero errors across the entire Rust workspace.
-
-The workspace build passes:
-- `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace --all-targets` (33 total passing unit, security, performance, and end-to-end integration tests).
+**Date:** 2026-12-02  
+**Milestone:** FastDrop 2.0 Unified Rust Core + React/Tailwind UI + Windows & Android Builds Complete (Single-Host Verified; Physical Two-Device Hardware Tests Pending Device Attachment)
 
 ---
 
-## Completed Progress Summary
+## Completed Phases
 
-### Core Architecture & Protocol (`docs/` & `core/`)
-- **Phase 0 & 1: Requirements, Threat Model & Architecture**:
-  - `REQUIREMENTS.md`, `PLATFORM_SUPPORT.md`, `NETWORK_CAPABILITIES.md`, `SECURITY_REQUIREMENTS.md`, `FEASIBILITY.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `NETWORKING.md`, `SECURITY_ARCHITECTURE.md`, `DATA_FLOW.md`, `MULTI_RECEIVER.md`, `FAILURE_MODES.md`, `DEVELOPMENT.md`.
-- **Phase 2: Project Foundation & Toolchain**:
-  - Workspace root `Cargo.toml`, `rust-toolchain.toml`, `.editorconfig`, `.github/workflows/ci.yml`, and `scripts/check.ps1`.
-- **Phase 3: Binary Wire Protocol (`fastdrop-protocol`)**:
-  - Binary framing `WireFrame` with magic header `"FDP1"`, message kinds (Handshake, Discovery, Manifest, Transfer, Ack, Error, KeepAlive), Serde serialization, and strict bounds checking.
-- **Phase 4: Device Discovery Engine (`fastdrop-discovery`)**:
-  - `PeerInfo`, `DeviceCapabilities`, `DiscoveryBeacon` `"FDBD"`, thread-safe `PeerRegistry` with TTL pruning, and non-blocking `DiscoverySocket` UDP beacon exchange.
-- **Phase 5: Cryptographic Security & Pairing Engine (`fastdrop-crypto` & `fastdrop-session`)**:
-  - `DeviceIdentity` X25519 DH key exchange, symmetric HKDF `SessionKeys`, matching 6-digit SAS visual pairing PINs, `SimpleAeadCipher` payload authentication, and state machine `SessionController`.
-- **Phase 6: Multi-Receiver Scheduler (`fastdrop-scheduler`)**:
-  - `MultiReceiverScheduler` supporting 1-to-N host distribution, per-receiver `ChunkBitmap` tracking, dynamic bandwidth allocation, and pause/resume/snapshot state controls.
-- **Phase 7: Transport Layer Abstractions (`transports/`)**:
-  - `fastdrop-transport-tcp` with `TCP_NODELAY` socket optimizations, loopback stream exchange, `fastdrop-transport-quic`, `fastdrop-transport-http-fallback`, `fastdrop-transport-wifi-direct`, and `fastdrop-transport-wifi-aware`.
-- **Phase 8: Core Engine Orchestration (`fastdrop-core`)**:
-  - `FastDropEngine` main facade unifying discovery, pairing, file transfer streaming, storage writing, and scheduler metrics.
-- **Phase 9: Web Client UI & Fallback (`web-client/`)**:
-  - Semantic HTML5, CSS glassmorphism modern dark mode UI, visual SAS PIN confirmation dialog, and Drag & Drop file upload interface.
-- **Phase 10: Observability & Telemetry (`fastdrop-observability`)**:
-  - `TransferMetrics` computing throughput (BPS / MBps), `MetricsCollector` thread-safe event logger, and snapshot timing calculation.
-
-### Integration, Security, Performance & Client Packaging (`tests/` & `clients/`)
-- **Phase 11: End-to-End & Security Integration Testing**:
-  - `end_to_end_transfer_test.rs`: Full pipeline execution (Discovery → X25519 DH SAS Pairing → Chunked Transfer → SHA-256 Integrity Verification).
-  - `path_traversal_fuzz_test.rs`: Security fuzzing matrix validating path traversal rejection (`../`, `C:\`, `CON`, `LPT1`, NUL bytes, oversized paths), wire header validation, and AEAD tag tamper rejection.
-  - `throughput_benchmark_test.rs`: 20 MB streaming chunk I/O benchmark measuring write throughput and metric accuracy.
-- **Phase 12: Client Scaffolds**:
-  - Scaffolds for `clients/android`, `clients/windows`, `clients/linux`, `clients/macos`, `clients/ios`, and `web-client`.
-- **Phase 13: Full Build Verification**:
-  - Executed `.\scripts\check.ps1` with 33 passed tests, 0 warnings, and 0 failures.
-
----
-
-## Verification Matrix
-
-| Verification Command | Scope | Result |
-| :--- | :--- | :--- |
-| `cargo fmt --all -- --check` | Formatting across all workspace files | **PASS (0 violations)** |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Strict workspace linting | **PASS (0 warnings)** |
-| `cargo test --workspace --all-targets` | Unit & Integration test suite | **PASS (33/33 passed)** |
-
----
-
-## Release Readiness
-
-All requirements laid out in the Master AI Agent Development Prompt have been met. FASTDROP is ready for production deployment and platform wrapper builds.
+- **Phase 0 (Audit & Baseline)**: Audited repository (`docs/FASTDrop_2_AUDIT.md`), installed `Rust 1.100.1` (`stable-x86_64-pc-windows-gnu` + WinLibs), Temurin JDK 17, `@tauri-apps/cli`, created Git baseline checkpoint.
+- **Phases 1–5 (Unified Rust Core, Networking, Protocol, Transfer Engine & Security)**:
+  - Unified `FastDropController` with Tokio, Axum 0.8, Reqwest 0.12, Rustls 0.23, Socket2, rusqlite 0.32, and Tracing.
+  - Replaced broken custom XOR crypto & `127.0.0.1`/hardcoded IP bugs with ECDSA P-256 TLS pinning, HMAC SAS verification, `if-addrs` interface enumeration, and UDP multicast + broadcast discovery (`224.0.0.167:53318`).
+  - Eliminated `/api/upload-local` vulnerability; added bearer auth middleware, rate limiting, `MAX_JSON_BODY_BYTES`, `.part` atomic writes, `X-Offset` pause/resume, duplicate policies, and full SHA-256 verification.
+  - Implemented optional `BrowserGatewayServer` on Axum and retired duplicate `embedded_server.rs` & `server.js`.
+- **Phase 6 (UI/UX Redesign)**:
+  - Replaced vanilla `web-client/` with React + TypeScript + Vite + Tailwind CSS v4 + Zustand + Lucide + Motion under `clients/desktop`.
+  - Verified with Vitest (`2/2` tests) and Playwright responsive checks (`320px`, `360px`, `390px`, `430px`, `768px`, `1280px`, Dark & Light themes, zero overflow, zero console errors).
+- **Phases 7–10 (Windows & Android Integration, SQLite, Diagnostics)**:
+  - Built release `fastdrop-cli.exe` (`20.3 MB`) and `fastdrop-desktop.exe` (`37.0 MB`).
+  - Added Android SAF streaming stage bridge (`MainActivity.kt`), `WifiManager.MulticastLock`, Android 13+ permissions (`AndroidManifest.xml`), and `FastDropTransferService.kt` (`dataSync`), and built `app-universal-debug.apk` (`249.3 MB`).
+- **Phases 11–14 (Checks, Benchmarks & Docs)**:
+  - `scripts/check.ps1` passed (`cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`).
+  - Loopback TLS CLI benchmark recorded `50 MB in 0.192s = 259.79 MB/s (2078.33 Mbps)`.
+  - Updated all project docs (`TEST_REPORT.md`, `PERFORMANCE_REPORT.md`, `BUILD_GUIDE.md`, `PLATFORM_COMPATIBILITY.md`, `TROUBLESHOOTING.md`, `KNOWN_ISSUES.md`, `RELEASE_NOTES.md`, `README.md`).

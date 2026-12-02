@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">"fastdrop-desktop"</string>
-    <string name="main_activity_title">"fastdrop-desktop"</string>
+    <string name="app_name">FastDrop</string>
+    <string name="main_activity_title">FastDrop</string>
 </resources>

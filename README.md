@@ -1,55 +1,58 @@
-# FASTDROP
+# FastDrop 2.0 — Offline Local Peer-to-Peer File Sharing
 
-FASTDROP is a secure, offline-first, wireless file-transfer application focused on high-throughput local transfer, large files, resumability, multi-receiver sharing, and strong authentication.
+**FastDrop 2.0** is an offline-first, cross-platform peer-to-peer local file transfer application inspired by LocalSend, powered by a single unified Rust core engine and a modern React + TypeScript + Tauri v2 interface.
 
-The project is intentionally being built from requirements and feasibility upward. Current work has reached Phase 2: Project Foundation.
+Transfers happen directly across your local Wi-Fi, Ethernet, or Mobile Hotspot — with **zero internet connectivity, zero cloud servers, zero accounts, and zero telemetry**.
 
-## Current Phase
+---
 
-Phase 0 documentation exists:
+## Core Architecture
 
-- `docs/REQUIREMENTS.md`
-- `docs/PLATFORM_SUPPORT.md`
-- `docs/NETWORK_CAPABILITIES.md`
-- `docs/SECURITY_REQUIREMENTS.md`
-- `docs/FEASIBILITY.md`
+- **Unified Rust Engine (`core/`)**:
+  - `fastdrop-core`: Unified `FastDropController` + SQLite (`rusqlite`) persistence (`devices`, `trusted_devices`, `transfers`, `transfer_files`, `resume_checkpoints`, `settings`).
+  - `fastdrop-protocol`: Versioned `/v1/*` HTTPS-over-TCP contracts (`53317` TCP / `53318` UDP) and centralized transfer state machine.
+  - `fastdrop-transfer`: Axum 0.8 + Tokio + Rustls 0.23 TLS 1.3 transfer server, Reqwest pinned streaming client (`ReaderStream`), `X-Offset` pause/resume, and optional token-protected `BrowserGatewayServer` (`53319` TCP).
+  - `fastdrop-crypto`: ECDSA P-256 (`rcgen`) persistent TLS identity, certificate fingerprint pinning, HMAC-SHA256 SAS codes, constant-time bearer session tokens, and rate limiting.
+  - `fastdrop-discovery`: Real OS network adapter enumeration (`if-addrs`), `socket2` UDP multicast (`224.0.0.167`) + subnet broadcast fallback, peer TTL deduplication, and diagnostics.
+  - `fastdrop-storage`: Traversal & symlink-escape protection, `.fastdrop.part` atomic writes, disk space verification, duplicate policies (`Keep Both`, `Replace`, `Skip`), and streaming SHA-256 checks.
+  - `fastdrop-observability`: Structured tracing and bounded in-memory log ring buffer.
+- **Clients (`clients/`)**:
+  - `clients/desktop`: Tauri v2 host + React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, Lucide icons, Motion, and offline QR pairing/scanning (`qrcode` + `jsqr`).
+  - `clients/desktop/src-tauri/gen/android`: Android Tauri target with `WifiManager.MulticastLock`, Android 13+ permissions, SAF `ACTION_OPEN_DOCUMENT` / `ACTION_OPEN_DOCUMENT_TREE` staging bridge, and `FastDropTransferService` foreground sync.
+  - `clients/fastdrop-cli`: Headless native CLI (`receive`, `send`, `discover`, `diagnostics`, `benchmark`).
 
-Phase 1 architecture documentation exists:
+---
 
-- `docs/ARCHITECTURE.md`
-- `docs/PROTOCOL.md`
-- `docs/NETWORKING.md`
-- `docs/SECURITY_ARCHITECTURE.md`
-- `docs/DATA_FLOW.md`
-- `docs/MULTI_RECEIVER.md`
-- `docs/FAILURE_MODES.md`
+## Quick Verification & Build Commands
 
-Implementation has not started yet. Rust tooling is also not currently available on this machine, so the first implementation milestone will require installing or providing `rustc` and `cargo`.
+```powershell
+# Run Rust formatting, strict Clippy (-D warnings), and workspace tests
+powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
-Phase 2 scaffold exists:
+# Run frontend Vitest unit tests and production Vite build
+cd clients\desktop
+npm install
+npm test
+npm run build
 
-- Root Rust workspace in `Cargo.toml`.
-- Core crate placeholders under `core/`.
-- Transport crate placeholders under `transports/`.
-- Client placeholders under `clients/`.
-- Browser fallback placeholder under `web-client/`.
-- Test-suite organization under `tests/`.
-- Benchmark organization under `benchmarks/`.
-- CI workflow under `.github/workflows/`.
-- Local check script under `scripts/`.
+# Build Windows release executables
+cd D:\NEW_PROJECT
+cargo build --release -p fastdrop-cli -p fastdrop-desktop
 
-## Core Goals
+# Build Android APK (requires JDK 17, Android SDK/NDK, aarch64-linux-android target)
+.\build_apk.bat
+```
 
-- Transfer files without Internet, cloud storage, external servers, Ethernet, USB, or cellular data.
-- Support direct wireless and local-network transports where each platform allows them.
-- Authenticate devices before transfer.
-- Encrypt transfer sessions end to end.
-- Verify file integrity.
-- Stream large files without loading them into memory.
-- Resume interrupted transfers from verified chunks.
-- Support one sender to multiple receivers.
-- Benchmark real throughput instead of promising theoretical speeds.
+---
 
-## Development Rule
+## Documentation Index
 
-Do not declare a phase complete without validation. For this project, "works on my machine" is not enough; security, reliability, performance, and compatibility all need evidence.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Target & runtime architecture overview
+- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — `/v1/*` HTTPS & UDP discovery protocol specification
+- [`docs/SECURITY.md`](docs/SECURITY.md) — Threat model, TLS pinning, SAS, and filesystem safety
+- [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md) — Dark/Light design tokens & responsive layout rules
+- [`docs/BUILD_GUIDE.md`](docs/BUILD_GUIDE.md) — Toolchain & reproducible Windows/Android builds
+- [`docs/PLATFORM_COMPATIBILITY.md`](docs/PLATFORM_COMPATIBILITY.md) — Honest verification matrix & real-device test checklist
+- [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) & [`docs/PERFORMANCE_REPORT.md`](docs/PERFORMANCE_REPORT.md) — Executed test & loopback benchmark evidence
+- [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) & [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)
+- [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) — Release summary & artifact SHA-256 hashes
