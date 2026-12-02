@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+fastdrop-protocol = { path = "../fastdrop-protocol" }
+if-addrs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-
+socket2 = { workspace = true }
+tokio = { workspace = true }

@@ -1,43 +1,24 @@
 # FastDrop 2.0 — Persistent Agent Context
 
 **Last Updated:** 2026-12-02  
-**Current Phase:** Phase 0 (Complete Audit) — **Completed; Phase 1 blocked on missing Rust/JDK/npm toolchains**
+**Current Phase:** Phases 1–5, 8, 9 **VERIFIED**; entering **Phase 6 (React + TypeScript + Vite + Tailwind UI Redesign)**
 
 ---
 
-## 1. Current Architecture (Observed Reality)
-- **Rust Workspace (`Cargo.toml`)**: 16 members (`core/fastdrop-*`, `transports/fastdrop-transport-*`, `clients/fastdrop-cli`, `clients/desktop/src-tauri`). Note: 4 of 5 transport crates are capability stubs.
-- **Tauri App (`clients/desktop/src-tauri/src/lib.rs`)**: Registers `FastDropController` commands AND starts a duplicate `tiny_http` server (`embedded_server.rs`) on `:8080` (desktop only; disabled on Android).
-- **Node.js Server (`server.js`)**: Zero-dependency HTTP/SSE daemon on `:8080` duplicating `embedded_server.rs`.
-- **Frontend (`web-client/`)**: Vanilla HTML/CSS/JS bundled by `build-frontend.js`. Currently bypasses Rust `FastDropController` and talks to `http://127.0.0.1:8080` via `fetch`/`EventSource`/`XMLHttpRequest`.
+## 1. Current Architecture (Verified Rust Core)
+- **Rust Workspace (`Cargo.toml`)**: 16 members unified under `FastDropController` (`core/fastdrop-core`), `Tokio`, `Axum 0.8`, `Reqwest 0.12`, `Rustls 0.23`, `Socket2`, `rusqlite 0.32`, `Tracing`.
+- **Tauri v2 Desktop/Mobile Host (`clients/desktop/src-tauri/src/lib.rs`)**: Exposes unified IPC commands (`get_device_info`, `pick_files`, `pick_folder`, `send_to_peer`, `accept_offer`, `reject_offer`, `pause_transfer`, `resume_transfer`, `cancel_transfer`, `get_diagnostics`, `get_gateway_status`, etc.) and emits `fastdrop://transfer-event` & `fastdrop://peers-updated`.
+- **Retired Legacy Servers**: `clients/desktop/src-tauri/src/embedded_server.rs` and `server.js` removed after verifying pure-Rust HTTPS `/v1/*` and optional `BrowserGatewayServer` parity.
+- **Frontend (`web-client/` -> migrating to `clients/desktop/src/`)**: Phase 6 builds React + TypeScript + Vite + Tailwind CSS + Zustand + Lucide + Motion in `clients/desktop`.
 
-## 2. Completed Work
-- **Phase 0 Audit**:
-  - Inspected full repository, Rust crates, Tauri bridge, Android manifest/Gradle/Kotlin, `embedded_server.rs`, `server.js`, `web-client/src/js/*`, tests, CI, and docs.
-  - Verified `node -c` on `server.js`, `web-client/app.js`, and `build-frontend.js` (exit 0).
-  - Executed `server.js` + `tests/integration/e2e_integration_suite.js` (HTTP smoke pass; does not cover native P2P, encryption, or Android).
-  - Created `docs/FASTDrop_2_AUDIT.md`, `docs/MASTER_TASK_TRACKER.md`, and `docs/AGENT_CONTEXT.md`.
+## 2. Verified Checks (Latest Run)
+- `cargo fmt --all -- --check`: **PASSED** (exit 0)
+- `cargo clippy --workspace --all-targets -- -D warnings`: **PASSED** (exit 0)
+- `cargo test --workspace`: **PASSED** (exit 0 across all unit, integration, security, pause/resume, duplicate policy, and browser gateway tests)
+- Updated `scripts/check.ps1` (WinLibs GNU toolchain fallback) & `scripts/setup_firewall.bat` (TCP `53317`, UDP `53318`, TCP `53319`).
 
-## 3. Important Engineering Decisions
-1. **Target Core**: Consolidate on one Rust async engine (`Tokio`, `Axum`, `Reqwest`, `Rustls`, `Socket2`, `Tracing`, `rusqlite`) used by Tauri (Windows/Android/desktop) and CLI, with HTTPS over TCP + TLS 1.3 as primary transfer transport.
-2. **Security First**: Immediately eliminate `POST /api/upload-local` arbitrary file read, replace broken custom crypto in `fastdrop-crypto`, and remove misleading `"AEAD Encrypted"` / `"E2EE"` UI labels until real TLS + SAS authentication is active.
-3. **Frontend Migration**: Migrate `web-client/` to React + TypeScript + Vite + Tailwind + Zustand + Lucide + Motion using the exact FastDrop 2.0 color tokens (`#0D0F14` dark / `#F6F7FB` light).
-4. **No Fake Status**: Never mark any task `VERIFIED` without executing real compiler/test/device checks.
-
-## 4. Known Blockers & Critical Issues
-- **TOOLCHAIN BLOCKER (External)**:
-  - `rustc` / `cargo` not installed or not on `PATH` / `$USERPROFILE\.cargo\bin`.
-  - `java` / JDK not installed (`C:\Program Files\Android\Android Studio\jbr\bin\java.exe` missing).
-  - `clients/desktop/node_modules` (`@tauri-apps/cli`) not installed.
-- **Git Checkpoint**: `master` has `No commits yet`; `user.name`/`user.email` unset; `.gitignore` needs `uploads/`, `*.apk`, `*.exe` reviewed before creating the baseline commit.
-- **Confirmed Critical Code Defects**: See `docs/FASTDrop_2_AUDIT.md` (C-01 through C-07, H-01 through H-07).
-
-## 5. Last Executed Checks
-- `scripts/check.ps1` -> **FAILED** (`cargo` not installed).
-- `node -c server.js`, `node -c web-client\app.js`, `node -c build-frontend.js` -> **PASSED**.
-- `node server.js` + `node tests/integration/e2e_integration_suite.js` -> **PASSED** (Node HTTP smoke only).
-
-## 6. Exact Next Action
-1. Request user installation/permission to install **Rust (`rustup` stable + `clippy` + `rustfmt`)**, **JDK 17+**, and run **`npm install` in `clients/desktop`** (plus confirm Git `user.name`/`user.email` and `.gitignore` exclusions for a clean baseline rollback commit).
-2. Once `cargo` is available, run baseline `cargo metadata`, `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` to record exact Rust baseline, then begin **Phase 1 (Unified Rust Architecture)**.
-
+## 3. Exact Next Actions
+1. Scaffold and build the React + TypeScript + Vite + Tailwind CSS + Zustand + Lucide + Motion frontend in `clients/desktop`.
+2. Update `clients/desktop/src-tauri/tauri.conf.json` (`frontendDist: "../dist"`, `beforeDevCommand`, `beforeBuildCommand`) and `capabilities/default.json`.
+3. Verify frontend with `npm run build`, Vitest unit/UI tests, and Playwright responsive checks (`320px`, `360px`, `390px`, `430px`, tablet, desktop).
+4. Execute Phase 7 Windows & Android builds/integrations, Phase 12 benchmarks, and Phase 13–14 release packaging & documentation.

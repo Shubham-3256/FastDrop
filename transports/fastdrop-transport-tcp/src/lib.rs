@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
-#![doc = "TCP transport adapter for loopback, local Wi-Fi, and manual IP transfer."]
+#![doc = "Legacy raw TCP experimental transport adapter preserved for future non-HTTP experimentation."]
 
-use fastdrop_protocol::WireFrame;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-pub const TRANSPORT_NAME: &str = "tcp";
+pub const TRANSPORT_NAME: &str = "tcp-experimental";
 pub const DEFAULT_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ impl Default for TransportCapabilities {
             name: TRANSPORT_NAME,
             is_wireless: true,
             is_direct_p2p: false,
-            max_bandwidth_estimate_bps: 1_000_000_000, // 1 Gbps default Wi-Fi LAN
+            max_bandwidth_estimate_bps: 1_000_000_000,
         }
     }
 }
@@ -32,23 +32,23 @@ pub struct TcpTransportListener {
 }
 
 impl TcpTransportListener {
-    /// Bind TCP listener for incoming receiver connections.
+    /// Bind TCP listener.
     ///
     /// # Errors
     ///
-    /// Returns [`TcpTransportError`] if socket binding fails.
-    pub fn bind(bind_addr: &str) -> Result<Self, TcpTransportError> {
+    /// Returns [`std::io::Error`] if binding fails.
+    pub fn bind(bind_addr: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(false)?;
         Ok(Self { listener })
     }
 
-    /// Accept next incoming TCP stream connection.
+    /// Accept incoming TCP stream.
     ///
     /// # Errors
     ///
-    /// Returns [`TcpTransportError`] on accept failure.
-    pub fn accept(&self) -> Result<(TcpTransportStream, SocketAddr), TcpTransportError> {
+    /// Returns [`std::io::Error`] on accept failure.
+    pub fn accept(&self) -> std::io::Result<(TcpTransportStream, SocketAddr)> {
         let (stream, addr) = self.listener.accept()?;
         configure_tcp_stream(&stream)?;
         Ok((TcpTransportStream { stream }, addr))
@@ -65,45 +65,25 @@ pub struct TcpTransportStream {
 }
 
 impl TcpTransportStream {
-    /// Connect to remote TCP target endpoint with timeout.
+    /// Connect to target TCP endpoint with timeout.
     ///
     /// # Errors
     ///
-    /// Returns [`TcpTransportError`] on connection timeout or IO failure.
-    pub fn connect(target_addr: SocketAddr) -> Result<Self, TcpTransportError> {
+    /// Returns [`std::io::Error`] on connection failure.
+    pub fn connect(target_addr: SocketAddr) -> std::io::Result<Self> {
         let stream = TcpStream::connect_timeout(&target_addr, DEFAULT_TCP_CONNECT_TIMEOUT)?;
         configure_tcp_stream(&stream)?;
         Ok(Self { stream })
     }
-
-    /// Send a wire frame over the TCP stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TcpTransportError`] on encode or stream write failure.
-    pub fn send_frame(&mut self, frame: &WireFrame) -> Result<(), TcpTransportError> {
-        frame
-            .encode(&mut self.stream)
-            .map_err(TcpTransportError::Wire)
-    }
-
-    /// Receive next wire frame from the TCP stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TcpTransportError`] on decode or stream read failure.
-    pub fn recv_frame(&mut self) -> Result<WireFrame, TcpTransportError> {
-        WireFrame::decode(&mut self.stream).map_err(TcpTransportError::Wire)
-    }
 }
 
-impl std::io::Read for TcpTransportStream {
+impl Read for TcpTransportStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.stream.read(buf)
     }
 }
 
-impl std::io::Write for TcpTransportStream {
+impl Write for TcpTransportStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.stream.write(buf)
     }
@@ -113,30 +93,18 @@ impl std::io::Write for TcpTransportStream {
     }
 }
 
-fn configure_tcp_stream(stream: &TcpStream) -> Result<(), TcpTransportError> {
+fn configure_tcp_stream(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     Ok(())
 }
 
-#[derive(Debug)]
-pub enum TcpTransportError {
-    Io(std::io::Error),
-    Wire(fastdrop_protocol::WireFrameError),
-}
-
-impl From<std::io::Error> for TcpTransportError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
     use super::{TcpTransportListener, TcpTransportStream, TransportCapabilities};
-    use fastdrop_protocol::{MessageKind, WireFrame};
+    use std::io::{Read, Write};
     use std::thread;
 
     #[test]
@@ -145,31 +113,25 @@ mod tests {
         let server_addr = listener.local_addr().expect("local addr");
 
         let handle = thread::spawn(move || {
-            let (mut rx_stream, _addr) = listener.accept().expect("accept connection");
-            let frame = rx_stream.recv_frame().expect("recv frame");
-            assert_eq!(MessageKind::Manifest, frame.kind);
-            assert_eq!(b"hello tcp payload", frame.payload.as_slice());
-
-            let ack_frame = WireFrame::new(MessageKind::Complete, 2, vec![1, 2, 3]);
-            rx_stream.send_frame(&ack_frame).expect("send ack");
+            let (mut rx_stream, _addr) = listener.accept().expect("accept");
+            let mut buf = [0_u8; 5];
+            rx_stream.read_exact(&mut buf).expect("read");
+            assert_eq!(b"hello", &buf);
+            rx_stream.write_all(b"world").expect("write");
         });
 
-        let mut tx_stream = TcpTransportStream::connect(server_addr).expect("connect stream");
-        let req_frame = WireFrame::new(MessageKind::Manifest, 1, b"hello tcp payload".to_vec());
-        tx_stream.send_frame(&req_frame).expect("send req");
-
-        let resp_frame = tx_stream.recv_frame().expect("recv resp");
-        assert_eq!(MessageKind::Complete, resp_frame.kind);
-        assert_eq!(&[1, 2, 3], resp_frame.payload.as_slice());
-
-        handle.join().expect("thread join");
+        let mut tx_stream = TcpTransportStream::connect(server_addr).expect("connect");
+        tx_stream.write_all(b"hello").expect("write");
+        let mut resp = [0_u8; 5];
+        tx_stream.read_exact(&mut resp).expect("read");
+        assert_eq!(b"world", &resp);
+        handle.join().expect("join");
     }
 
     #[test]
     fn verifies_default_tcp_capabilities() {
         let caps = TransportCapabilities::default();
-        assert_eq!("tcp", caps.name);
+        assert_eq!("tcp-experimental", caps.name);
         assert!(caps.is_wireless);
-        assert!(!caps.is_direct_p2p);
     }
 }

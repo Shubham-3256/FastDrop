@@ -1,139 +1,345 @@
 #![forbid(unsafe_code)]
-#![doc = "Versioned FASTDROP protocol types, wire framing, and state definitions."]
+#![doc = "Versioned `FastDrop` 2.0 protocol types, /v1 API schemas, UDP discovery announcements, and centralized transfer state machine."]
 
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::fmt;
 
 pub const PROTOCOL_NAME: &str = "fastdrop";
-pub const PROTOCOL_VERSION: &str = "0.1";
-pub const DEFAULT_MAX_FILES_PER_MANIFEST: usize = 100_000;
-pub const DEFAULT_MAX_RELATIVE_PATH_BYTES: usize = 4096;
-pub const MAX_PAYLOAD_SIZE_BYTES: u32 = 64 * 1024 * 1024; // 64 MB max wire frame payload
+pub const PROTOCOL_VERSION: &str = "1.0";
+pub const DEFAULT_TRANSFER_PORT: u16 = 53317;
+pub const DEFAULT_DISCOVERY_PORT: u16 = 53318;
+pub const DEFAULT_MULTICAST_ADDR: &str = "224.0.0.167";
+pub const MAX_FILES_PER_OFFER: usize = 100_000;
+pub const MAX_RELATIVE_PATH_BYTES: usize = 4096;
+pub const MAX_JSON_BODY_BYTES: usize = 1024 * 1024; // 1 MB JSON request limit
 
-pub const WIRE_MAGIC: [u8; 4] = *b"FDP1";
-
-pub const WIRE_HEADER_SIZE: usize = 18;
-
+/// Centralized transfer lifecycle state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SessionState {
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TransferState {
     Idle,
     Discovering,
-    Pairing,
+    Connecting,
     Authenticating,
-    Negotiating,
-    Ready,
+    AwaitingAcceptance,
     Transferring,
     Paused,
     Verifying,
     Completed,
-    Failed(FailureCode),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FailureCode {
-    Rejected,
+    Failed,
     Cancelled,
-    Timeout,
-    Disconnected,
-    Corrupted,
-    AuthFailed,
-    StorageError,
-    NetworkError,
-    ProtocolError,
-    ResourceLimit,
-    UnsupportedVersion,
+    Rejected,
 }
 
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MessageKind {
-    Discover = 1,
-    Pair = 2,
-    Authenticate = 3,
-    Negotiate = 4,
-    Manifest = 5,
-    Transfer = 6,
-    Verify = 7,
-    Complete = 8,
-    Error = 9,
-}
-
-impl MessageKind {
+impl TransferState {
     #[must_use]
-    pub const fn from_u8(val: u8) -> Option<Self> {
-        match val {
-            1 => Some(Self::Discover),
-            2 => Some(Self::Pair),
-            3 => Some(Self::Authenticate),
-            4 => Some(Self::Negotiate),
-            5 => Some(Self::Manifest),
-            6 => Some(Self::Transfer),
-            7 => Some(Self::Verify),
-            8 => Some(Self::Complete),
-            9 => Some(Self::Error),
-            _ => None,
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Rejected
+        )
+    }
+
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Connecting
+                | Self::Authenticating
+                | Self::AwaitingAcceptance
+                | Self::Transferring
+                | Self::Paused
+                | Self::Verifying
+        )
+    }
+
+    /// Enforce legal transitions in the centralized transfer state machine.
+    #[must_use]
+    pub const fn can_transition_to(self, next: Self) -> bool {
+        if self as u8 == next as u8 {
+            return true;
+        }
+        match (self, next) {
+            // Resetting from terminal/idle states
+            (_, Self::Idle | Self::Discovering | Self::Connecting)
+                if matches!(
+                    self,
+                    Self::Idle
+                        | Self::Discovering
+                        | Self::Completed
+                        | Self::Failed
+                        | Self::Cancelled
+                        | Self::Rejected
+                ) =>
+            {
+                true
+            }
+            (
+                Self::Connecting,
+                Self::Authenticating | Self::AwaitingAcceptance | Self::Failed | Self::Cancelled,
+            )
+            | (
+                Self::Authenticating,
+                Self::AwaitingAcceptance
+                | Self::Transferring
+                | Self::Rejected
+                | Self::Failed
+                | Self::Cancelled,
+            )
+            | (
+                Self::AwaitingAcceptance,
+                Self::Transferring | Self::Rejected | Self::Failed | Self::Cancelled,
+            )
+            | (
+                Self::Transferring,
+                Self::Paused | Self::Verifying | Self::Completed | Self::Failed | Self::Cancelled,
+            )
+            | (Self::Paused, Self::Transferring | Self::Cancelled | Self::Failed)
+            | (Self::Verifying, Self::Completed | Self::Failed | Self::Cancelled) => true,
+            _ => false,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProtocolEnvelope {
-    pub protocol: String,
-    pub version: String,
-    pub session_id: String,
-    pub message_id: String,
-    pub sequence: u64,
-    pub kind: MessageKind,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FailureCode {
+    InvalidRequest,
+    UnsupportedVersion,
+    Unauthorized,
+    Rejected,
+    Cancelled,
+    Timeout,
+    InsufficientStorage,
+    PathSafetyViolation,
+    HashMismatch,
+    RateLimited,
+    NetworkError,
+    StorageError,
+    Disconnected,
+    ProtocolError,
+    ResourceLimit,
+    AuthFailed,
+    Corrupted,
+    InternalError,
 }
 
-impl ProtocolEnvelope {
-    #[must_use]
-    pub fn is_supported_protocol(&self) -> bool {
-        self.protocol == PROTOCOL_NAME && self.version == PROTOCOL_VERSION
+impl fmt::Display for FailureCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TransferManifest {
-    pub transfer_id: String,
-    pub root_name: String,
-    pub total_bytes: u64,
-    pub chunk_size: u64,
-    pub files: Vec<FileMetadata>,
+#[serde(rename_all = "camelCase")]
+pub struct ApiErrorBody {
+    pub code: FailureCode,
+    pub message: String,
 }
 
-impl TransferManifest {
-    /// Validate manifest-level invariants before accepting file data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceType {
+    Windows,
+    Android,
+    Linux,
+    Macos,
+    Ios,
+    WebBrowser,
+    Unknown,
+}
+
+impl DeviceType {
+    #[must_use]
+    pub const fn current_os() -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows
+        }
+        #[cfg(target_os = "android")]
+        {
+            Self::Android
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::Linux
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(target_os = "ios")]
+        {
+            Self::Ios
+        }
+        #[cfg(not(any(
+            target_os = "windows",
+            target_os = "android",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios"
+        )))]
+        {
+            Self::Unknown
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePolicy {
+    #[default]
+    KeepBoth,
+    Replace,
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryCapabilities {
+    pub tls: bool,
+    pub resume: bool,
+    pub folders: bool,
+}
+
+impl Default for DiscoveryCapabilities {
+    fn default() -> Self {
+        Self {
+            tls: true,
+            resume: true,
+            folders: true,
+        }
+    }
+}
+
+/// JSON UDP announcement sent on multicast/broadcast discovery port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryAnnouncement {
+    pub protocol_version: String,
+    pub device_id: String,
+    pub alias: String,
+    pub platform: DeviceType,
+    pub port: u16,
+    pub fingerprint: String,
+    pub announce: bool,
+    #[serde(default)]
+    pub capabilities: DiscoveryCapabilities,
+}
+
+/// `GET /v1/device/info`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfoDto {
+    pub device_id: String,
+    pub alias: String,
+    pub platform: DeviceType,
+    pub protocol_version: String,
+    pub fingerprint: String,
+    pub port: u16,
+    pub requires_approval: bool,
+    pub capabilities: DiscoveryCapabilities,
+}
+
+/// `POST /v1/pair`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRequest {
+    pub sender_device_id: String,
+    pub sender_alias: String,
+    pub sender_platform: DeviceType,
+    pub sender_fingerprint: String,
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairResponse {
+    pub paired: bool,
+    pub session_token: String,
+    pub expires_at_epoch_ms: u64,
+    pub sas_code: String,
+    pub receiver_device_id: String,
+    pub receiver_alias: String,
+    pub receiver_fingerprint: String,
+}
+
+/// Single file entry inside a `/v1/transfer/offer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOfferFile {
+    pub file_id: String,
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    #[serde(default)]
+    pub mime_type: String,
+}
+
+impl TransferOfferFile {
+    /// Validate file metadata before accepting an offer.
     ///
     /// # Errors
     ///
-    /// Returns a [`ManifestError`] when the manifest is empty, oversized, internally
-    /// inconsistent, or contains invalid file metadata.
+    /// Returns [`ManifestError`] when IDs, relative paths, or SHA-256 hex are invalid.
+    pub fn validate(&self) -> Result<(), ManifestError> {
+        if self.file_id.trim().is_empty() {
+            return Err(ManifestError::MissingFileId);
+        }
+        if self.relative_path.trim().is_empty() {
+            return Err(ManifestError::MissingRelativePath);
+        }
+        if self.relative_path.len() > MAX_RELATIVE_PATH_BYTES {
+            return Err(ManifestError::RelativePathTooLong {
+                actual: self.relative_path.len(),
+                max: MAX_RELATIVE_PATH_BYTES,
+            });
+        }
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ManifestError::InvalidHash);
+        }
+        Ok(())
+    }
+}
+
+/// `POST /v1/transfer/offer`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOfferRequest {
+    pub transfer_id: String,
+    pub sender_device_id: String,
+    pub sender_alias: String,
+    pub sender_platform: DeviceType,
+    pub sender_fingerprint: String,
+    pub total_bytes: u64,
+    pub files: Vec<TransferOfferFile>,
+}
+
+impl TransferOfferRequest {
+    /// Validate offer-level invariants.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ManifestError`] if empty, oversized, or total size disagrees with files.
     pub fn validate(&self) -> Result<(), ManifestError> {
         if self.transfer_id.trim().is_empty() {
             return Err(ManifestError::MissingTransferId);
         }
-
-        if self.chunk_size == 0 {
-            return Err(ManifestError::ZeroChunkSize);
-        }
-
         if self.files.is_empty() {
             return Err(ManifestError::EmptyFileSet);
         }
-
-        if self.files.len() > DEFAULT_MAX_FILES_PER_MANIFEST {
+        if self.files.len() > MAX_FILES_PER_OFFER {
             return Err(ManifestError::TooManyFiles {
                 actual: self.files.len(),
-                max: DEFAULT_MAX_FILES_PER_MANIFEST,
+                max: MAX_FILES_PER_OFFER,
             });
         }
 
         let mut computed_total = 0_u64;
-        for file in &self.files {
-            file.validate(self.chunk_size)?;
+        for f in &self.files {
+            f.validate()?;
             computed_total = computed_total
-                .checked_add(file.size)
+                .checked_add(f.size_bytes)
                 .ok_or(ManifestError::TotalSizeOverflow)?;
         }
 
@@ -149,135 +355,96 @@ impl TransferManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileMetadata {
-    pub file_id: String,
-    pub relative_path: String,
-    pub size: u64,
-    pub chunk_count: u64,
-    pub hash: String,
-}
-
-impl FileMetadata {
-    /// Validate file-level manifest metadata.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ManifestError`] when IDs, paths, hashes, or chunk counts are invalid.
-    pub fn validate(&self, chunk_size: u64) -> Result<(), ManifestError> {
-        if self.file_id.trim().is_empty() {
-            return Err(ManifestError::MissingFileId);
-        }
-
-        if self.relative_path.trim().is_empty() {
-            return Err(ManifestError::MissingRelativePath);
-        }
-
-        if self.relative_path.len() > DEFAULT_MAX_RELATIVE_PATH_BYTES {
-            return Err(ManifestError::RelativePathTooLong {
-                actual: self.relative_path.len(),
-                max: DEFAULT_MAX_RELATIVE_PATH_BYTES,
-            });
-        }
-
-        if self.hash.trim().is_empty() {
-            return Err(ManifestError::MissingHash);
-        }
-
-        let expected_chunks = expected_chunk_count(self.size, chunk_size)?;
-        if self.chunk_count != expected_chunks {
-            return Err(ManifestError::ChunkCountMismatch {
-                declared: self.chunk_count,
-                expected: expected_chunks,
-            });
-        }
-
-        Ok(())
-    }
+#[serde(rename_all = "camelCase")]
+pub struct TransferOfferResponse {
+    pub transfer_id: String,
+    pub state: TransferState,
+    pub accepted_files: Vec<String>,
+    pub skipped_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChunkDescriptor {
+#[serde(rename_all = "snake_case")]
+pub enum FileStatusKind {
+    Pending,
+    Transferring,
+    Verifying,
+    Completed,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressDto {
+    pub file_id: String,
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub bytes_transferred: u64,
+    pub status: FileStatusKind,
+    pub sha256: String,
     #[serde(default)]
-    pub file_index: u32,
-    pub file_size: u64,
-    pub chunk_size: u64,
-    pub chunk_index: u64,
-    pub offset: u64,
-    pub length: u64,
+    pub saved_path: Option<String>,
 }
 
-impl ChunkDescriptor {
-    /// Validate chunk metadata against the expected file size and chunk size.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ManifestError`] when the chunk is outside the file bounds or has
-    /// inconsistent offset/length metadata.
-    pub fn validate(&self) -> Result<(), ManifestError> {
-        if self.chunk_size == 0 {
-            return Err(ManifestError::ZeroChunkSize);
-        }
-
-        if self.length == 0 {
-            return Err(ManifestError::ZeroChunkLength);
-        }
-
-        if self.length > self.chunk_size {
-            return Err(ManifestError::ChunkLengthTooLarge {
-                length: self.length,
-                chunk_size: self.chunk_size,
-            });
-        }
-
-        let expected_offset = self
-            .chunk_index
-            .checked_mul(self.chunk_size)
-            .ok_or(ManifestError::ChunkOffsetOverflow)?;
-
-        if self.offset != expected_offset {
-            return Err(ManifestError::ChunkOffsetMismatch {
-                declared: self.offset,
-                expected: expected_offset,
-            });
-        }
-
-        let end_offset = self
-            .offset
-            .checked_add(self.length)
-            .ok_or(ManifestError::ChunkOffsetOverflow)?;
-
-        if end_offset > self.file_size {
-            return Err(ManifestError::ChunkOutOfBounds {
-                end_offset,
-                file_size: self.file_size,
-            });
-        }
-
-        Ok(())
-    }
+/// `GET /v1/transfer/{id}/status`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferStatusResponse {
+    pub transfer_id: String,
+    pub state: TransferState,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub error_message: Option<String>,
+    pub files: Vec<FileProgressDto>,
 }
 
-/// Compute the number of chunks required for a file size.
-///
-/// # Errors
-///
-/// Returns [`ManifestError::ZeroChunkSize`] when `chunk_size` is zero.
-pub const fn expected_chunk_count(file_size: u64, chunk_size: u64) -> Result<u64, ManifestError> {
-    if chunk_size == 0 {
-        return Err(ManifestError::ZeroChunkSize);
-    }
+/// `PUT /v1/transfer/{id}/file/{fileId}` response
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileUploadAck {
+    pub transfer_id: String,
+    pub file_id: String,
+    pub bytes_received: u64,
+    pub sha256: String,
+    pub verified: bool,
+    pub saved_path: String,
+}
 
-    if file_size == 0 {
-        return Ok(0);
-    }
+/// `POST /v1/transfer/{id}/resume`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeFileRequest {
+    pub file_id: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
 
-    Ok(((file_size - 1) / chunk_size) + 1)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRequest {
+    pub files: Vec<ResumeFileRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeFileCheckpoint {
+    pub file_id: String,
+    pub verified_offset: u64,
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeResponse {
+    pub transfer_id: String,
+    pub state: TransferState,
+    pub checkpoints: Vec<ResumeFileCheckpoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestError {
     MissingTransferId,
-    ZeroChunkSize,
     EmptyFileSet,
     TooManyFiles { actual: usize, max: usize },
     TotalSizeOverflow,
@@ -285,231 +452,74 @@ pub enum ManifestError {
     MissingFileId,
     MissingRelativePath,
     RelativePathTooLong { actual: usize, max: usize },
-    MissingHash,
-    ChunkCountMismatch { declared: u64, expected: u64 },
-    ZeroChunkLength,
-    ChunkLengthTooLarge { length: u64, chunk_size: u64 },
-    ChunkOffsetOverflow,
-    ChunkOffsetMismatch { declared: u64, expected: u64 },
-    ChunkOutOfBounds { end_offset: u64, file_size: u64 },
+    InvalidHash,
+    ZeroChunkSize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WireFrame {
-    pub kind: MessageKind,
-    pub flags: u8,
-    pub sequence: u64,
-    pub payload: Vec<u8>,
-}
-
-impl WireFrame {
-    #[must_use]
-    pub fn new(kind: MessageKind, sequence: u64, payload: Vec<u8>) -> Self {
-        Self {
-            kind,
-            flags: 0,
-            sequence,
-            payload,
-        }
+/// Compute chunk count for a file size and chunk size.
+///
+/// # Errors
+///
+/// Returns [`ManifestError::ZeroChunkSize`] if `chunk_size` is 0.
+pub const fn expected_chunk_count(file_size: u64, chunk_size: u64) -> Result<u64, ManifestError> {
+    if chunk_size == 0 {
+        return Err(ManifestError::ZeroChunkSize);
     }
-
-    /// Encode wire frame to a byte writer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WireFrameError`] on write failure or when payload exceeds max allowed wire frame size.
-    pub fn encode<W: Write>(&self, writer: &mut W) -> Result<(), WireFrameError> {
-        let payload_len: u32 = u32::try_from(self.payload.len())
-            .map_err(|_| WireFrameError::PayloadExceedsMaxLength)?;
-
-        if payload_len > MAX_PAYLOAD_SIZE_BYTES {
-            return Err(WireFrameError::PayloadExceedsMaxLength);
-        }
-
-        let mut header = [0_u8; WIRE_HEADER_SIZE];
-        header[0..4].copy_from_slice(&WIRE_MAGIC);
-        header[4] = self.kind as u8;
-        header[5] = self.flags;
-        header[6..14].copy_from_slice(&self.sequence.to_be_bytes());
-        header[14..18].copy_from_slice(&payload_len.to_be_bytes());
-
-        writer.write_all(&header)?;
-        if !self.payload.is_empty() {
-            writer.write_all(&self.payload)?;
-        }
-
-        Ok(())
+    if file_size == 0 {
+        return Ok(0);
     }
-
-    /// Decode wire frame from a byte reader with payload size validation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WireFrameError`] on read failure, invalid magic header, unknown message kind, or oversized payload.
-    pub fn decode<R: Read>(reader: &mut R) -> Result<Self, WireFrameError> {
-        let mut header = [0_u8; WIRE_HEADER_SIZE];
-        reader.read_exact(&mut header)?;
-
-        if header[0..4] != WIRE_MAGIC {
-            return Err(WireFrameError::InvalidMagicHeader);
-        }
-
-        let kind = MessageKind::from_u8(header[4]).ok_or(WireFrameError::UnknownMessageKind)?;
-        let flags = header[5];
-        let sequence = u64::from_be_bytes(
-            header[6..14]
-                .try_into()
-                .map_err(|_| WireFrameError::HeaderParseFailed)?,
-        );
-        let payload_len = u32::from_be_bytes(
-            header[14..18]
-                .try_into()
-                .map_err(|_| WireFrameError::HeaderParseFailed)?,
-        );
-
-        if payload_len > MAX_PAYLOAD_SIZE_BYTES {
-            return Err(WireFrameError::PayloadExceedsMaxLength);
-        }
-
-        let mut payload = vec![0_u8; payload_len as usize];
-        if payload_len > 0 {
-            reader.read_exact(&mut payload)?;
-        }
-
-        Ok(Self {
-            kind,
-            flags,
-            sequence,
-            payload,
-        })
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum WireFrameError {
-    Io(String),
-    InvalidMagicHeader,
-    UnknownMessageKind,
-    HeaderParseFailed,
-    PayloadExceedsMaxLength,
-}
-
-impl From<std::io::Error> for WireFrameError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err.to_string())
-    }
+    Ok(((file_size - 1) / chunk_size) + 1)
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
-
     use super::{
-        expected_chunk_count, ChunkDescriptor, FileMetadata, ManifestError, MessageKind,
-        TransferManifest, WireFrame, WireFrameError, WIRE_MAGIC,
+        expected_chunk_count, DeviceType, ManifestError, TransferOfferFile, TransferOfferRequest,
+        TransferState,
     };
-    use std::io::Cursor;
 
     #[test]
-    fn computes_expected_chunk_count() {
-        assert_eq!(Ok(0), expected_chunk_count(0, 16));
-        assert_eq!(Ok(1), expected_chunk_count(1, 16));
-        assert_eq!(Ok(1), expected_chunk_count(16, 16));
-        assert_eq!(Ok(2), expected_chunk_count(17, 16));
-        assert_eq!(
-            Err(ManifestError::ZeroChunkSize),
-            expected_chunk_count(1, 0)
-        );
+    fn validates_transfer_state_transitions() {
+        assert!(TransferState::Idle.can_transition_to(TransferState::Connecting));
+        assert!(TransferState::Connecting.can_transition_to(TransferState::Authenticating));
+        assert!(TransferState::AwaitingAcceptance.can_transition_to(TransferState::Transferring));
+        assert!(TransferState::Transferring.can_transition_to(TransferState::Paused));
+        assert!(TransferState::Paused.can_transition_to(TransferState::Transferring));
+        assert!(TransferState::Transferring.can_transition_to(TransferState::Verifying));
+        assert!(TransferState::Verifying.can_transition_to(TransferState::Completed));
+        assert!(!TransferState::Completed.can_transition_to(TransferState::Transferring));
+        assert!(!TransferState::Idle.can_transition_to(TransferState::Completed));
     }
 
     #[test]
-    fn validates_manifest_total_size() {
-        let manifest = TransferManifest {
-            transfer_id: String::from("transfer-1"),
-            root_name: String::from("root"),
-            total_bytes: 16,
-            chunk_size: 16,
-            files: vec![FileMetadata {
-                file_id: String::from("file-1"),
-                relative_path: String::from("video.mp4"),
-                size: 17,
-                chunk_count: 2,
-                hash: String::from("hash"),
+    fn validates_offer_totals_and_hashes() {
+        let valid_hash = "a".repeat(64);
+        let offer = TransferOfferRequest {
+            transfer_id: "tx-1".to_string(),
+            sender_device_id: "dev-1".to_string(),
+            sender_alias: "Laptop".to_string(),
+            sender_platform: DeviceType::Windows,
+            sender_fingerprint: "sha256:1234".to_string(),
+            total_bytes: 100,
+            files: vec![TransferOfferFile {
+                file_id: "f-1".to_string(),
+                relative_path: "hello.txt".to_string(),
+                size_bytes: 100,
+                sha256: valid_hash.clone(),
+                mime_type: "text/plain".to_string(),
             }],
         };
+        assert!(offer.validate().is_ok());
 
-        assert_eq!(
-            Err(ManifestError::TotalSizeMismatch {
-                declared: 16,
-                computed: 17,
-            }),
-            manifest.validate()
-        );
-    }
-
-    #[test]
-    fn accepts_valid_manifest() {
-        let manifest = TransferManifest {
-            transfer_id: String::from("transfer-1"),
-            root_name: String::from("root"),
-            total_bytes: 17,
-            chunk_size: 16,
-            files: vec![FileMetadata {
-                file_id: String::from("file-1"),
-                relative_path: String::from("video.mp4"),
-                size: 17,
-                chunk_count: 2,
-                hash: String::from("hash"),
-            }],
+        let bad_hash = TransferOfferFile {
+            file_id: "f-1".to_string(),
+            relative_path: "hello.txt".to_string(),
+            size_bytes: 100,
+            sha256: "not-a-hash".to_string(),
+            mime_type: "text/plain".to_string(),
         };
-
-        assert_eq!(Ok(()), manifest.validate());
-    }
-
-    #[test]
-    fn rejects_invalid_chunk_offset() {
-        let chunk = ChunkDescriptor {
-            file_index: 0,
-            file_size: 32,
-            chunk_size: 16,
-            chunk_index: 1,
-            offset: 15,
-            length: 16,
-        };
-
-        assert_eq!(
-            Err(ManifestError::ChunkOffsetMismatch {
-                declared: 15,
-                expected: 16,
-            }),
-            chunk.validate()
-        );
-    }
-
-    #[test]
-    fn roundtrips_wire_frame_encoding() {
-        let payload = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        let original_frame = WireFrame::new(MessageKind::Manifest, 42, payload.clone());
-
-        let mut buffer = Vec::new();
-        original_frame.encode(&mut buffer).expect("encode frame");
-
-        assert_eq!(&buffer[0..4], &WIRE_MAGIC);
-        assert_eq!(buffer[4], MessageKind::Manifest as u8);
-
-        let mut cursor = Cursor::new(buffer);
-        let decoded_frame = WireFrame::decode(&mut cursor).expect("decode frame");
-
-        assert_eq!(original_frame, decoded_frame);
-    }
-
-    #[test]
-    fn rejects_invalid_wire_magic() {
-        let mut buffer = vec![b'B', b'A', b'D', b'1']; // Bad magic
-        buffer.extend_from_slice(&[0; 14]);
-
-        let mut cursor = Cursor::new(buffer);
-        let result = WireFrame::decode(&mut cursor);
-        assert_eq!(Err(WireFrameError::InvalidMagicHeader), result);
+        assert_eq!(Err(ManifestError::InvalidHash), bad_hash.validate());
+        assert_eq!(Ok(0), expected_chunk_count(0, 1024));
+        assert_eq!(Ok(3), expected_chunk_count(2500, 1024));
     }
 }

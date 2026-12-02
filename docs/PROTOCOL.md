@@ -1,243 +1,163 @@
-# FASTDROP Protocol
+# FastDrop 2.0 — Communication Protocol Specification (`v1`)
 
-## Protocol Goals
+**Protocol Version:** `1.0` (`/v1`)  
+**Primary Transport:** HTTPS over TCP (TLS 1.3 via `rustls`)  
+**Default Ports:** Discovery UDP `53318` | Transfer HTTPS/TCP `53317` (configurable)
 
-The FASTDROP protocol must support secure, resumable, high-throughput file transfer between nearby devices over multiple transports.
+---
 
-Mandatory properties:
+## 1. Design Decision: HTTPS over TCP
 
-- Versioned messages.
-- Authenticated session establishment.
-- Encrypted transfer.
-- Replay resistance.
-- Chunked streaming.
-- Resume from verified chunks.
-- Per-receiver state.
-- Explicit failure states.
-- Forward-compatible message evolution.
+FastDrop 2.0 standardizes on **HTTPS over TCP (TLS 1.3)** rather than the legacy custom `FDP1` raw-TCP framing:
+- **Security**: Eliminates custom cryptography (`SimpleAeadCipher`) and provides standard TLS 1.3 confidentiality, integrity, and forward secrecy.
+- **Interoperability**: Works seamlessly across Windows, Android, Linux, macOS, iOS, and optional browser gateways using standard HTTP/1.1 & HTTP/2 semantics.
+- **Streaming & Resume**: Native HTTP chunked/streaming bodies with `Range` / offset-based resume and standard backpressure.
 
-## Protocol Phases
+---
 
-```text
-DISCOVER
-PAIR
-AUTHENTICATE
-NEGOTIATE
-MANIFEST
-TRANSFER
-VERIFY
-COMPLETE
-```
+## 2. Discovery Protocol (UDP Multicast + Broadcast Fallback)
 
-## Session State Machine
-
-```text
-IDLE
-  |
-  v
-DISCOVERING
-  |
-  v
-PAIRING
-  |
-  v
-AUTHENTICATING
-  |
-  v
-NEGOTIATING
-  |
-  v
-READY
-  |
-  v
-TRANSFERRING
-  |
-  v
-VERIFYING
-  |
-  v
-COMPLETED
-```
-
-Failure states:
-
-```text
-REJECTED
-CANCELLED
-TIMEOUT
-DISCONNECTED
-CORRUPTED
-AUTH_FAILED
-STORAGE_ERROR
-NETWORK_ERROR
-PROTOCOL_ERROR
-RESOURCE_LIMIT
-UNSUPPORTED_VERSION
-```
-
-## Message Envelope
-
-All protocol messages should use a versioned envelope:
+- **Multicast Group**: `224.0.0.167:53318` (TTL = 1..4, `SO_REUSEADDR` enabled).
+- **Broadcast Fallback**: Subnet-directed broadcast (e.g., `192.168.1.255:53318`) and `255.255.255.255:53318` on all active non-loopback IPv4 interfaces.
+- **Announcement Packet (JSON, max 4096 bytes)**:
 
 ```json
 {
-  "protocol": "fastdrop",
-  "version": "0.1",
-  "session_id": "ephemeral-session-id",
-  "message_id": "unique-message-id",
-  "sequence": 42,
-  "type": "message_type",
-  "payload": {}
-}
-```
-
-After secure channel establishment, envelopes and payloads must be authenticated. Sensitive payloads must be encrypted.
-
-## Discovery Message
-
-Discovery advertises only non-sensitive candidate data:
-
-```json
-{
-  "type": "discover_announce",
-  "device_alias": "Sankh's Laptop",
-  "ephemeral_device_id": "random-id",
-  "protocol_versions": ["0.1"],
+  "protocolVersion": "1.0",
+  "deviceId": "fd_9f8a7b6c...",
+  "alias": "Windows Desktop",
+  "platform": "windows",
+  "port": 53317,
+  "fingerprint": "sha256:abcd1234...",
+  "announce": true,
   "capabilities": {
-    "lan": true,
-    "manual_ip": true,
-    "wifi_direct": false,
-    "wifi_aware": false,
-    "browser_fallback": true
+    "tls": true,
+    "resume": true,
+    "folders": true
   }
 }
 ```
 
-Discovery data is not authentication.
+- **Peer Resolution Rules**:
+  1. Receivers listen on `0.0.0.0:53318` and record the **UDP packet source IP** (`src_addr.ip()`) + advertised `port` (never trusting `127.0.0.1` from remote beacons).
+  2. Self-beacons matching local `deviceId` are ignored.
+  3. On receiving `announce: true`, peers may immediately probe `GET https://<ip>:<port>/v1/device/info` to confirm reachability and TLS certificate fingerprint.
+  4. Peers not seen within `PEER_TTL_SECS` (15s) are marked offline and pruned.
 
-## Pairing Bootstrap
+---
 
-QR/manual pairing may contain:
+## 3. Centralized Transfer State Machine
 
-- Protocol version.
-- Ephemeral session ID.
-- Host endpoint candidates.
-- Ephemeral public key or handshake bootstrap key.
-- Expiration timestamp.
-- Supported handshake versions.
+```text
+IDLE
+  ├──> DISCOVERING
+  ├──> CONNECTING ──> AUTHENTICATING ──> AWAITING_ACCEPTANCE
+  │                                            │
+  │                                  +---------+---------+
+  │                                  v                   v
+  │                              REJECTED          TRANSFERRING <──> PAUSED
+  │                                                      │
+  │                                                      v
+  │                                                  VERIFYING ──> COMPLETED
+  │
+  └── (any active state) ──> CANCELLED | FAILED(ErrorCode)
+```
 
-It must not contain:
+---
 
-- Private keys.
-- Permanent passwords.
-- Long-term secrets.
-- Sensitive personal data.
+## 4. HTTPS `/v1` Endpoints
 
-## Authentication Flow
-
-Initial target flow:
-
-1. Sender creates an ephemeral session.
-2. Receiver discovers or scans pairing data.
-3. Devices perform authenticated key exchange.
-4. Both devices compute a short verification code.
-5. User confirms matching code.
-6. Receiver approves transfer.
-7. Encrypted session starts.
-
-Authentication failure immediately terminates the session.
-
-## Capability Negotiation
-
-Peers negotiate:
-
-- Protocol version.
-- Transport.
-- Encryption suite.
-- Hash suite.
-- Chunk size.
-- Maximum streams.
-- Resume support.
-- Multi-receiver support.
-- Browser fallback support.
-
-Negotiation must reject downgrade attempts.
-
-## Manifest
-
-The sender transmits a manifest before file data:
-
+All endpoints return JSON errors on `4xx`/`5xx`:
 ```json
 {
-  "transfer_id": "transfer-id",
-  "root_name": "safe-display-name",
-  "total_bytes": 10737418240,
-  "chunk_size": 16777216,
+  "code": "REJECTED",
+  "message": "Receiver declined the transfer offer."
+}
+```
+
+### `GET /v1/device/info`
+Returns device identity and protocol capabilities.
+- **Auth**: TLS transport; public discovery metadata.
+- **Response (`200 OK`)**:
+```json
+{
+  "deviceId": "fd_...",
+  "alias": "Shubham PC",
+  "platform": "windows",
+  "protocolVersion": "1.0",
+  "fingerprint": "sha256:...",
+  "requiresApproval": true
+}
+```
+
+### `POST /v1/pair`
+Initiates or confirms pairing / SAS verification and issues an expiring `sessionToken`.
+- **Request**:
+```json
+{
+  "senderDeviceId": "fd_...",
+  "senderAlias": "Pixel 8",
+  "senderPlatform": "android",
+  "senderFingerprint": "sha256:...",
+  "pin": "842917"
+}
+```
+- **Response (`200 OK`)**: `{ "paired": true, "sessionToken": "...", "expiresAtEpochMs": 1796234000000, "sasCode": "842917" }`
+
+### `POST /v1/transfer/offer`
+Sender proposes a batch of files/folders.
+- **Headers**: `Authorization: Bearer <sessionToken>` (or trusted-device signed session).
+- **Request**:
+```json
+{
+  "transferId": "tx_...",
+  "senderDeviceId": "fd_...",
+  "senderAlias": "Shubham PC",
+  "totalBytes": 104857600,
   "files": [
     {
-      "file_id": "file-id",
-      "relative_path": "folder/video.mp4",
-      "size": 10737418240,
-      "mtime": "optional-normalized-time",
-      "chunk_count": 640,
-      "hash": "whole-file-hash"
+      "fileId": "f1",
+      "relativePath": "photos/trip.jpg",
+      "sizeBytes": 104857600,
+      "sha256": "e3b0c442...",
+      "mimeType": "image/jpeg"
     }
   ]
 }
 ```
+- **Validation Limits**: Max 100,000 files/offer; max relative path 4,096 bytes; strict path sanitization; receiver free-space preflight check (`507 Insufficient Storage` if insufficient).
+- **Response (`202 Accepted` / `200 OK`)**: `{ "transferId": "tx_...", "status": "AWAITING_ACCEPTANCE" }` (or immediate `TRANSFERRING` if trusted & auto-accept enabled).
 
-The receiver must validate the manifest before accepting file data.
+### `POST /v1/transfer/{id}/accept` & `POST /v1/transfer/{id}/reject`
+Receiver local action (or authenticated session response) updating offer state; sender polls or receives SSE/stream status.
 
-## Chunk Transfer
+### `PUT /v1/transfer/{id}/file/{fileId}`
+Streams raw binary file content (or chunk from `X-Offset` / `Content-Range` for resume) into `<file>.fastdrop.part`.
+- **Headers**:
+  - `Authorization: Bearer <sessionToken>`
+  - `X-Offset: <u64>` (optional, defaults to `0`; must match verified partial offset)
+  - `Content-Length: <u64>`
+- **Behavior**:
+  - Bounded streaming buffer (e.g. 64 KB–256 KB async chunks).
+  - Computes running SHA-256; verifies final full-file SHA-256 against manifest before atomic rename from `.fastdrop.part` to final destination (applying duplicate filename policy: `keep_both`, `replace`, `skip`).
+  - Returns `200 OK` `{ "fileId": "f1", "verified": true, "sha256": "..." }` or `422 Unprocessable Entity` on hash mismatch.
 
-Each chunk message identifies:
+### `GET /v1/transfer/{id}/status`
+Returns real-time receiver progress, accepted/rejected state, and verified offsets per `fileId` for resume.
 
-- Transfer ID.
-- File ID.
-- Chunk index.
-- Byte offset.
-- Plaintext length.
-- Ciphertext length.
-- Chunk hash or authenticated tag.
+### `POST /v1/transfer/{id}/cancel`
+Cancels an active transfer, stops streaming, and cleans up unverified `.part` files unless explicitly paused for resume.
 
-The receiver must reject:
+### `POST /v1/transfer/{id}/resume`
+Negotiates resumption of a paused/interrupted transfer, returning verified `bytesReceived` per `fileId` after verifying matching `transferId`, `fileSize`, and `sha256`.
 
-- Negative indexes.
-- Out-of-range indexes.
-- Offset/length mismatch.
-- Duplicate unexpected chunks.
-- Chunks for unknown files.
-- Data before manifest acceptance.
+---
 
-## Resume Protocol
+## 5. Error Codes & Timeouts
 
-Resume begins with receiver state:
-
-```json
-{
-  "transfer_id": "transfer-id",
-  "files": [
-    {
-      "file_id": "file-id",
-      "completed_chunks": [0, 1, 2, 8, 9]
-    }
-  ]
-}
-```
-
-The sender must only resume chunks whose manifest identity and integrity settings match the current transfer.
-
-## Completion
-
-A transfer is complete only after:
-
-- All chunks are received.
-- Per-chunk integrity checks pass.
-- Whole-file verification passes.
-- Temporary file finalization succeeds.
-- Receiver acknowledges completion.
-
-## Protocol Compatibility
-
-Protocol versions must be negotiated explicitly. Unknown required features must fail closed. Optional features may be ignored only when both sides can safely continue.
-
+- **Error Codes**: `INVALID_REQUEST`, `UNSUPPORTED_VERSION`, `UNAUTHORIZED`, `REJECTED`, `CANCELLED`, `TIMEOUT`, `INSUFFICIENT_STORAGE`, `PATH_SAFETY_VIOLATION`, `HASH_MISMATCH`, `RATE_LIMITED`, `INTERNAL_ERROR`.
+- **Timeouts**:
+  - Connect timeout: `5s`
+  - Offer approval wait timeout: `120s`
+  - Idle stream read/write timeout: `30s`
+  - Session token TTL: `15m` (sliding during active transfer)

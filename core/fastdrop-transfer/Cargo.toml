@@ -9,9 +9,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+fastdrop-crypto = { path = "../fastdrop-crypto" }
 fastdrop-protocol = { path = "../fastdrop-protocol" }
 fastdrop-storage = { path = "../fastdrop-storage" }
+futures-util = { workspace = true }
+hex = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
-
-
-
+sha2 = { workspace = true }
+subtle = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-util = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }

@@ -1,239 +1,537 @@
 #![forbid(unsafe_code)]
-#![doc = "Cryptographic primitive adapters, session key derivation, SAS visual pairing codes, and AEAD framing."]
+#![doc = "`FastDrop` 2.0 TLS 1.3 identity management, SPKI/DER certificate fingerprint pinning, SAS verification, session tokens, and rate limiting."]
 
+use hmac::{Hmac, Mac};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, Error as RustlsError, ServerConfig, SignatureScheme};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
-pub const KEY_SIZE_BYTES: usize = 32;
-pub const NONCE_SIZE_BYTES: usize = 12;
-pub const TAG_SIZE_BYTES: usize = 16;
+type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceIdentity {
-    pub public_key: [u8; KEY_SIZE_BYTES],
-    secret_seed: [u8; KEY_SIZE_BYTES],
+#[derive(Debug, Clone)]
+pub struct DeviceTlsIdentity {
+    pub device_id: String,
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub cert_der: Vec<u8>,
+    pub key_der: Vec<u8>,
+    pub fingerprint: String,
 }
 
-impl DeviceIdentity {
-    /// Generate a deterministic or random device identity for local session pairing.
-    #[must_use]
-    pub fn generate_from_seed(seed: &[u8; KEY_SIZE_BYTES]) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(b"FASTDROP_PUBLIC_KEY_GEN");
-        hasher.update(seed);
-        let public_key: [u8; KEY_SIZE_BYTES] = hasher.finalize().into();
+impl DeviceTlsIdentity {
+    /// Generate a new persistent ECDSA P-256 self-signed identity certificate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecurityError`] if keypair or certificate generation fails.
+    pub fn generate(device_id: &str, alias: &str) -> Result<Self, SecurityError> {
+        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| SecurityError::CertGeneration(e.to_string()))?;
 
+        let mut params = CertificateParams::new(vec![
+            String::from("localhost"),
+            String::from("fastdrop.local"),
+            device_id.to_string(),
+        ])
+        .map_err(|e| SecurityError::CertGeneration(e.to_string()))?;
+
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, alias);
+        dn.push(DnType::OrganizationName, "FastDrop P2P");
+        params.distinguished_name = dn;
+
+        let cert = params
+            .self_signed(&key_pair)
+            .map_err(|e| SecurityError::CertGeneration(e.to_string()))?;
+
+        let cert_der = cert.der().to_vec();
+        let key_der = key_pair.serialize_der();
+        let cert_pem = cert.pem();
+        let key_pem = key_pair.serialize_pem();
+        let fingerprint = compute_cert_fingerprint(&cert_der);
+
+        Ok(Self {
+            device_id: device_id.to_string(),
+            cert_pem,
+            key_pem,
+            cert_der,
+            key_der,
+            fingerprint,
+        })
+    }
+
+    /// Load persisted certificate/key from disk, or generate and store a new one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecurityError`] on filesystem or key generation errors.
+    pub fn load_or_create(
+        identity_dir: &Path,
+        device_id: &str,
+        alias: &str,
+    ) -> Result<Self, SecurityError> {
+        fs::create_dir_all(identity_dir)?;
+        let cert_path = identity_dir.join("device_cert.der");
+        let key_path = identity_dir.join("device_key.der");
+        let cert_pem_path = identity_dir.join("device_cert.pem");
+        let key_pem_path = identity_dir.join("device_key.pem");
+
+        if cert_path.is_file() && key_path.is_file() {
+            if let (Ok(cert_der), Ok(key_der)) = (fs::read(&cert_path), fs::read(&key_path)) {
+                if !cert_der.is_empty() && !key_der.is_empty() {
+                    let cert_pem = fs::read_to_string(&cert_pem_path).unwrap_or_default();
+                    let key_pem = fs::read_to_string(&key_pem_path).unwrap_or_default();
+                    let fingerprint = compute_cert_fingerprint(&cert_der);
+                    return Ok(Self {
+                        device_id: device_id.to_string(),
+                        cert_pem,
+                        key_pem,
+                        cert_der,
+                        key_der,
+                        fingerprint,
+                    });
+                }
+            }
+        }
+
+        let created = Self::generate(device_id, alias)?;
+        fs::write(&cert_path, &created.cert_der)?;
+        fs::write(&key_path, &created.key_der)?;
+        fs::write(&cert_pem_path, &created.cert_pem)?;
+        fs::write(&key_pem_path, &created.key_pem)?;
+        Ok(created)
+    }
+
+    /// Build a `rustls::ServerConfig` using this device's ECDSA certificate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecurityError`] if TLS configuration fails.
+    pub fn build_server_tls_config(&self) -> Result<Arc<ServerConfig>, SecurityError> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cert = CertificateDer::from(self.cert_der.clone());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_der.clone()));
+
+        let mut cfg = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| SecurityError::TlsConfig(e.to_string()))?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .map_err(|e| SecurityError::TlsConfig(e.to_string()))?;
+
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(Arc::new(cfg))
+    }
+}
+
+/// Compute canonical `sha256:<hex>` fingerprint of a DER-encoded X.509 certificate.
+#[must_use]
+pub fn compute_cert_fingerprint(cert_der: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(cert_der);
+    let digest = hasher.finalize();
+    format!("sha256:{}", hex::encode(digest))
+}
+
+/// Derive a 6-digit Short Authentication String (SAS) bound to both device fingerprints and session nonce.
+#[must_use]
+pub fn derive_sas_code(local_fingerprint: &str, remote_fingerprint: &str, nonce: &str) -> String {
+    let (first, second) = if local_fingerprint <= remote_fingerprint {
+        (local_fingerprint, remote_fingerprint)
+    } else {
+        (remote_fingerprint, local_fingerprint)
+    };
+
+    let Ok(mut mac) = HmacSha256::new_from_slice(b"FASTDROP_2_SAS_V1") else {
+        return String::from("000000");
+    };
+    mac.update(first.as_bytes());
+    mac.update(b"|");
+    mac.update(second.as_bytes());
+    mac.update(b"|");
+    mac.update(nonce.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    let val = u32::from_be_bytes([tag[0], tag[1], tag[2], tag[3]]) % 1_000_000;
+    format!("{val:06}")
+}
+
+/// Generate a cryptographically random 256-bit hex token.
+#[must_use]
+pub fn generate_secure_token() -> String {
+    let mut bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Custom `rustls` certificate verifier that verifies cryptographic TLS handshake signatures
+/// and enforces either an exact pinned SHA-256 certificate fingerprint or records the observed
+/// fingerprint during an initial TOFU discovery/pairing probe.
+#[derive(Debug)]
+pub struct PinnedPeerCertVerifier {
+    expected_fingerprint: Option<String>,
+    observed_fingerprint: Arc<Mutex<Option<String>>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl PinnedPeerCertVerifier {
+    #[must_use]
+    pub fn pinned(expected_fingerprint: String) -> Self {
         Self {
-            public_key,
-            secret_seed: *seed,
+            expected_fingerprint: Some(expected_fingerprint),
+            observed_fingerprint: Arc::new(Mutex::new(None)),
+            provider: Arc::new(rustls::crypto::ring::default_provider()),
         }
     }
 
-    /// Derive symmetric mutual shared secret from public key binding and local secret seed.
     #[must_use]
-    pub fn derive_shared_secret(
+    pub fn probe(observed_out: Arc<Mutex<Option<String>>>) -> Self {
+        Self {
+            expected_fingerprint: None,
+            observed_fingerprint: observed_out,
+            provider: Arc::new(rustls::crypto::ring::default_provider()),
+        }
+    }
+
+    /// Verify a DER-encoded peer certificate against the pinned fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the certificate fingerprint does not match.
+    pub fn verify_cert_der(&self, cert_der: &[u8]) -> Result<(), String> {
+        let actual_fp = compute_cert_fingerprint(cert_der);
+        if let Ok(mut guard) = self.observed_fingerprint.lock() {
+            *guard = Some(actual_fp.clone());
+        }
+        if let Some(ref expected) = self.expected_fingerprint {
+            let matches: bool = actual_fp.as_bytes().ct_eq(expected.as_bytes()).into();
+            if !matches {
+                return Err(format!(
+                    "Peer certificate fingerprint mismatch: expected {expected}, got {actual_fp}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ServerCertVerifier for PinnedPeerCertVerifier {
+    fn verify_server_cert(
         &self,
-        remote_public_key: &[u8; KEY_SIZE_BYTES],
-    ) -> [u8; KEY_SIZE_BYTES] {
-        let (first, second) = if self.public_key <= *remote_public_key {
-            (&self.public_key, remote_public_key)
-        } else {
-            (remote_public_key, &self.public_key)
-        };
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        let actual_fp = compute_cert_fingerprint(end_entity.as_ref());
 
-        let mut hasher = Sha256::new();
-        hasher.update(b"FASTDROP_PAIRING_MASTER_KEY_V1");
-        hasher.update(first);
-        hasher.update(second);
-        hasher.finalize().into()
+        if let Ok(mut guard) = self.observed_fingerprint.lock() {
+            *guard = Some(actual_fp.clone());
+        }
+
+        if let Some(ref expected) = self.expected_fingerprint {
+            let matches: bool = actual_fp.as_bytes().ct_eq(expected.as_bytes()).into();
+            if !matches {
+                return Err(RustlsError::General(format!(
+                    "Peer certificate fingerprint mismatch: expected {expected}, got {actual_fp}"
+                )));
+            }
+        }
+
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionKeys {
-    pub tx_key: [u8; KEY_SIZE_BYTES],
-    pub rx_key: [u8; KEY_SIZE_BYTES],
-    pub sas_code: String,
+/// Build a `rustls::ClientConfig` pinned to a specific peer SHA-256 certificate fingerprint.
+#[must_use]
+pub fn build_pinned_client_tls_config(expected_fingerprint: String) -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap_or_else(|_| {
+            // Safe fallback cannot fail with ring provider + safe default versions,
+            // but keep unreachable path panic-free for workspace lints.
+            rustls::ClientConfig::builder()
+        })
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedPeerCertVerifier::pinned(
+            expected_fingerprint,
+        )))
+        .with_no_client_auth()
 }
 
-impl SessionKeys {
-    /// Derive bidirectional session keys and a 6-digit Short Authentication String (SAS).
+/// Build a `rustls::ClientConfig` that cryptographically verifies handshake signatures and captures
+/// the remote leaf certificate fingerprint for verification before trusting.
+#[must_use]
+pub fn build_probe_client_tls_config(
+    observed_out: Arc<Mutex<Option<String>>>,
+) -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap_or_else(|_| rustls::ClientConfig::builder())
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedPeerCertVerifier::probe(observed_out)))
+        .with_no_client_auth()
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionTokenRecord {
+    pub transfer_id: Option<String>,
+    pub peer_device_id: String,
+    pub peer_fingerprint: String,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Default)]
+pub struct SessionTokenManager {
+    tokens: Mutex<HashMap<String, SessionTokenRecord>>,
+}
+
+impl SessionTokenManager {
     #[must_use]
-    pub fn derive(
-        local_identity: &DeviceIdentity,
-        remote_public_key: &[u8; KEY_SIZE_BYTES],
-        is_initiator: bool,
-    ) -> Self {
-        let shared_secret = local_identity.derive_shared_secret(remote_public_key);
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-        let mut init_to_resp_hasher = Sha256::new();
-        init_to_resp_hasher.update(b"FASTDROP_INITIATOR_TO_RESPONDER_KEY");
-        init_to_resp_hasher.update(shared_secret);
-        let init_to_resp_key: [u8; KEY_SIZE_BYTES] = init_to_resp_hasher.finalize().into();
+    /// Issue a new expiring session token bound to a remote device identity.
+    #[must_use]
+    pub fn issue(
+        &self,
+        peer_device_id: String,
+        peer_fingerprint: String,
+        ttl: Duration,
+    ) -> (String, u64) {
+        let token = generate_secure_token();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(900_000);
+        let expires_at_epoch_ms = now_ms.saturating_add(ttl_ms);
 
-        let mut resp_to_init_hasher = Sha256::new();
-        resp_to_init_hasher.update(b"FASTDROP_RESPONDER_TO_INITIATOR_KEY");
-        resp_to_init_hasher.update(shared_secret);
-        let resp_to_init_key: [u8; KEY_SIZE_BYTES] = resp_to_init_hasher.finalize().into();
-
-        let (tx_key, rx_key) = if is_initiator {
-            (init_to_resp_key, resp_to_init_key)
-        } else {
-            (resp_to_init_key, init_to_resp_key)
+        let record = SessionTokenRecord {
+            transfer_id: None,
+            peer_device_id,
+            peer_fingerprint,
+            expires_at: Instant::now() + ttl,
         };
 
-        // Calculate 6-digit Short Authentication String (SAS) PIN for visual verification
-        let mut sas_hasher = Sha256::new();
-        sas_hasher.update(b"FASTDROP_SAS_PIN");
-        sas_hasher.update(shared_secret);
-        let sas_hash = sas_hasher.finalize();
-
-        let pin_val = u32::from_be_bytes(sas_hash[0..4].try_into().unwrap_or_default()) % 1_000_000;
-        let sas_code = format!("{pin_val:06}");
-
-        Self {
-            tx_key,
-            rx_key,
-            sas_code,
+        if let Ok(mut map) = self.tokens.lock() {
+            let now = Instant::now();
+            map.retain(|_, v| v.expires_at > now);
+            map.insert(token.clone(), record);
         }
+
+        (token, expires_at_epoch_ms)
+    }
+
+    /// Validate a bearer token in constant time and return its record if unexpired.
+    #[must_use]
+    pub fn verify(&self, candidate: &str) -> Option<SessionTokenRecord> {
+        let Ok(mut map) = self.tokens.lock() else {
+            return None;
+        };
+        let now = Instant::now();
+        map.retain(|_, v| v.expires_at > now);
+
+        for (stored, record) in map.iter() {
+            let eq: bool = stored.as_bytes().ct_eq(candidate.as_bytes()).into();
+            if eq {
+                return Some(record.clone());
+            }
+        }
+        None
+    }
+
+    pub fn bind_transfer(&self, candidate: &str, transfer_id: &str) {
+        if let Ok(mut map) = self.tokens.lock() {
+            for (stored, record) in map.iter_mut() {
+                let eq: bool = stored.as_bytes().ct_eq(candidate.as_bytes()).into();
+                if eq {
+                    record.transfer_id = Some(transfer_id.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn revoke(&self, candidate: &str) {
+        if let Ok(mut map) = self.tokens.lock() {
+            map.retain(|stored, _| !bool::from(stored.as_bytes().ct_eq(candidate.as_bytes())));
+        }
+    }
+}
+
+/// Sliding-window per-key rate limiter for pairing and unauthorized endpoints.
+#[derive(Debug)]
+pub struct RateLimiter {
+    max_requests: usize,
+    window: Duration,
+    buckets: Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+impl RateLimiter {
+    #[must_use]
+    pub fn new(max_requests: usize, window: Duration) -> Self {
+        Self {
+            max_requests,
+            window,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn check_and_record(&self, key: &str) -> bool {
+        let Ok(mut map) = self.buckets.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        let entry = map.entry(key.to_string()).or_default();
+        entry.retain(|t| now.saturating_duration_since(*t) <= self.window);
+        if entry.len() >= self.max_requests {
+            return false;
+        }
+        entry.push(now);
+        true
     }
 }
 
 #[derive(Debug)]
-pub struct SimpleAeadCipher;
-
-impl SimpleAeadCipher {
-    /// Encrypt plaintext with key and 96-bit nonce producing ciphertext + HMAC tag.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CryptoError`] if buffer limits are exceeded.
-    pub fn encrypt(
-        key: &[u8; KEY_SIZE_BYTES],
-        nonce: &[u8; NONCE_SIZE_BYTES],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
-        let mut cipher_stream = Vec::with_capacity(plaintext.len());
-        let mut mask_hasher = Sha256::new();
-        mask_hasher.update(key);
-        mask_hasher.update(nonce);
-        let mask: [u8; 32] = mask_hasher.finalize().into();
-
-        for (idx, &byte) in plaintext.iter().enumerate() {
-            cipher_stream.push(byte ^ mask[idx % 32]);
-        }
-
-        // Tag calculation (HMAC-SHA256 truncated to 16 bytes)
-        let mut tag_hasher = Sha256::new();
-        tag_hasher.update(key);
-        tag_hasher.update(nonce);
-        tag_hasher.update(&cipher_stream);
-        let full_tag = tag_hasher.finalize();
-
-        let mut output =
-            Vec::with_capacity(NONCE_SIZE_BYTES + TAG_SIZE_BYTES + cipher_stream.len());
-        output.extend_from_slice(nonce);
-        output.extend_from_slice(&full_tag[0..TAG_SIZE_BYTES]);
-        output.extend_from_slice(&cipher_stream);
-
-        Ok(output)
-    }
-
-    /// Decrypt ciphertext payload and verify tag authentication.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CryptoError`] if payload is truncated or authentication tag fails.
-    pub fn decrypt(key: &[u8; KEY_SIZE_BYTES], payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let min_len = NONCE_SIZE_BYTES + TAG_SIZE_BYTES;
-        if payload.len() < min_len {
-            return Err(CryptoError::PayloadTooShort);
-        }
-
-        let nonce: &[u8; NONCE_SIZE_BYTES] = payload[0..NONCE_SIZE_BYTES]
-            .try_into()
-            .map_err(|_| CryptoError::InvalidNonce)?;
-
-        let tag = &payload[NONCE_SIZE_BYTES..NONCE_SIZE_BYTES + TAG_SIZE_BYTES];
-        let ciphertext = &payload[NONCE_SIZE_BYTES + TAG_SIZE_BYTES..];
-
-        // Verify tag
-        let mut tag_hasher = Sha256::new();
-        tag_hasher.update(key);
-        tag_hasher.update(nonce);
-        tag_hasher.update(ciphertext);
-        let full_tag = tag_hasher.finalize();
-        let expected_tag = &full_tag[0..TAG_SIZE_BYTES];
-
-        if tag != expected_tag {
-            return Err(CryptoError::AuthenticationFailed);
-        }
-
-        let mut mask_hasher = Sha256::new();
-        mask_hasher.update(key);
-        mask_hasher.update(nonce);
-        let mask: [u8; 32] = mask_hasher.finalize().into();
-
-        let mut plaintext = Vec::with_capacity(ciphertext.len());
-        for (idx, &byte) in ciphertext.iter().enumerate() {
-            plaintext.push(byte ^ mask[idx % 32]);
-        }
-
-        Ok(plaintext)
-    }
+pub enum SecurityError {
+    Io(std::io::Error),
+    CertGeneration(String),
+    TlsConfig(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CryptoError {
-    PayloadTooShort,
-    InvalidNonce,
-    AuthenticationFailed,
+impl From<std::io::Error> for SecurityError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use super::{CryptoError, DeviceIdentity, SessionKeys, SimpleAeadCipher};
+    use super::{
+        compute_cert_fingerprint, derive_sas_code, DeviceTlsIdentity, PinnedPeerCertVerifier,
+        RateLimiter, SessionTokenManager,
+    };
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use std::time::Duration;
 
     #[test]
-    fn derives_matching_sas_pin_on_both_sides() {
-        let seed_a = [1_u8; 32];
-        let seed_b = [2_u8; 32];
+    fn generates_distinct_identities_and_matching_sas() {
+        let id_a = DeviceTlsIdentity::generate("dev-a", "Alice PC").expect("gen a");
+        let id_b = DeviceTlsIdentity::generate("dev-b", "Bob Phone").expect("gen b");
 
-        let dev_a = DeviceIdentity::generate_from_seed(&seed_a);
-        let dev_b = DeviceIdentity::generate_from_seed(&seed_b);
+        assert_ne!(id_a.fingerprint, id_b.fingerprint);
+        assert!(id_a.fingerprint.starts_with("sha256:"));
 
-        let keys_a = SessionKeys::derive(&dev_a, &dev_b.public_key, true);
-        let keys_b = SessionKeys::derive(&dev_b, &dev_a.public_key, false);
+        let sas_ab = derive_sas_code(&id_a.fingerprint, &id_b.fingerprint, "nonce-1");
+        let sas_ba = derive_sas_code(&id_b.fingerprint, &id_a.fingerprint, "nonce-1");
+        assert_eq!(sas_ab, sas_ba);
+        assert_eq!(6, sas_ab.len());
 
-        assert_eq!(keys_a.sas_code, keys_b.sas_code);
-        assert_eq!(keys_a.tx_key, keys_b.rx_key);
-        assert_eq!(keys_a.rx_key, keys_b.tx_key);
-        assert_eq!(6, keys_a.sas_code.len());
+        // Different nonce changes SAS
+        let sas_diff = derive_sas_code(&id_a.fingerprint, &id_b.fingerprint, "nonce-2");
+        assert_ne!(sas_ab, sas_diff);
     }
 
     #[test]
-    fn encrypts_and_decrypts_aead_payload() {
-        let key = [7_u8; 32];
-        let nonce = [9_u8; 12];
-        let message = b"Confidential FASTDROP payload";
+    fn pinned_verifier_accepts_matching_and_rejects_mismatched_cert() {
+        let id_real = DeviceTlsIdentity::generate("dev-real", "Real").expect("gen real");
+        let id_mitm = DeviceTlsIdentity::generate("dev-mitm", "MITM").expect("gen mitm");
 
-        let ciphertext = SimpleAeadCipher::encrypt(&key, &nonce, message).expect("encrypt");
-        let plaintext = SimpleAeadCipher::decrypt(&key, &ciphertext).expect("decrypt");
+        let verifier = PinnedPeerCertVerifier::pinned(id_real.fingerprint.clone());
+        let server_name = ServerName::try_from("localhost").expect("server name");
 
-        assert_eq!(message.as_slice(), plaintext.as_slice());
+        let ok_res = verifier.verify_server_cert(
+            &CertificateDer::from(id_real.cert_der.as_slice()),
+            &[],
+            &server_name,
+            &[],
+            UnixTime::now(),
+        );
+        assert!(ok_res.is_ok());
+
+        let mitm_res = verifier.verify_server_cert(
+            &CertificateDer::from(id_mitm.cert_der.as_slice()),
+            &[],
+            &server_name,
+            &[],
+            UnixTime::now(),
+        );
+        assert!(mitm_res.is_err());
+        assert_eq!(
+            compute_cert_fingerprint(&id_real.cert_der),
+            id_real.fingerprint
+        );
     }
 
     #[test]
-    fn rejects_tampered_ciphertext() {
-        let key = [7_u8; 32];
-        let nonce = [9_u8; 12];
-        let message = b"Tamper test";
+    fn session_tokens_expire_and_rate_limiter_enforces_bounds() {
+        let mgr = SessionTokenManager::new();
+        let (tok, _) = mgr.issue(
+            "peer-1".to_string(),
+            "sha256:abcd".to_string(),
+            Duration::from_secs(30),
+        );
+        assert!(mgr.verify(&tok).is_some());
+        assert!(mgr.verify("wrong-token").is_none());
+        mgr.revoke(&tok);
+        assert!(mgr.verify(&tok).is_none());
 
-        let mut ciphertext = SimpleAeadCipher::encrypt(&key, &nonce, message).expect("encrypt");
-        let last_idx = ciphertext.len() - 1;
-        ciphertext[last_idx] ^= 0xFF; // Flip bits
-
-        let result = SimpleAeadCipher::decrypt(&key, &ciphertext);
-        assert_eq!(Err(CryptoError::AuthenticationFailed), result);
+        let limiter = RateLimiter::new(2, Duration::from_secs(10));
+        assert!(limiter.check_and_record("192.168.1.5"));
+        assert!(limiter.check_and_record("192.168.1.5"));
+        assert!(!limiter.check_and_record("192.168.1.5"));
     }
 }

@@ -1,19 +1,19 @@
 #![forbid(unsafe_code)]
-#![doc = "FASTDROP Standalone Native Offline CLI Executable."]
+#![doc = "`FastDrop` 2.0 Standalone Headless CLI for receiving, sending, discovering, diagnosing, and benchmarking."]
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::uninlined_format_args,
-    clippy::single_match_else,
-    clippy::expect_used,
     clippy::too_many_lines,
     clippy::print_stdout,
     clippy::print_stderr
 )]
 
 use fastdrop_core::{
-    ControllerConfig, DeviceType, FastDropController, SessionState, PROTOCOL_VERSION,
+    ControllerConfig, DeviceType, FastDropController, TransferState, DEFAULT_TRANSFER_PORT,
+    PROTOCOL_VERSION,
 };
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
@@ -24,24 +24,19 @@ use std::time::{Duration, Instant};
 
 fn print_banner() {
     println!("============================================================");
-    println!(" FASTDROP NATIVE OFFLINE WIRELESS FILE TRANSFER v{PROTOCOL_VERSION}");
-    println!(" High-Throughput * Zero Internet * Zero Cloud * Direct P2P");
+    println!(" FASTDROP 2.0 NATIVE OFFLINE WIRELESS TRANSFER v{PROTOCOL_VERSION}");
+    println!(" Unified Rust Core * HTTPS/TLS 1.3 * Zero Internet Required");
     println!("============================================================");
 }
 
 fn print_usage() {
     print_banner();
     println!("USAGE:");
-    println!("  fastdrop-cli receive [--port <PORT>] [--dir <DOWNLOAD_DIR>]");
-    println!("  fastdrop-cli send --peer <IP:PORT> --files <PATH> [<PATH> ...]");
+    println!("  fastdrop-cli receive [--port <PORT>] [--dir <DOWNLOAD_DIR>] [--auto-accept]");
+    println!("  fastdrop-cli send --peer <IP[:PORT]> --files <PATH> [<PATH> ...]");
     println!("  fastdrop-cli discover [--timeout <SECS>]");
+    println!("  fastdrop-cli diagnostics");
     println!("  fastdrop-cli benchmark [--size-mb <MB>]");
-    println!();
-    println!("EXAMPLES:");
-    println!("  fastdrop-cli receive --port 42426 --dir ./received_files");
-    println!("  fastdrop-cli send --peer 192.168.1.105:42426 --files ./video.mp4 ./photos");
-    println!("  fastdrop-cli discover --timeout 5");
-    println!("  fastdrop-cli benchmark --size-mb 100");
 }
 
 fn main() {
@@ -55,6 +50,7 @@ fn main() {
         "receive" => run_receive(&args[2..]),
         "send" => run_send(&args[2..]),
         "discover" => run_discover(&args[2..]),
+        "diagnostics" => run_diagnostics(),
         "benchmark" => run_benchmark(&args[2..]),
         "help" | "--help" | "-h" => print_usage(),
         other => {
@@ -65,15 +61,16 @@ fn main() {
     }
 }
 
-// ----------------------------------------------------------------------------
-// RECEIVE COMMAND
-// ----------------------------------------------------------------------------
+fn cli_data_dir(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("fastdrop_cli_{tag}"))
+}
 
 fn run_receive(args: &[String]) {
     print_banner();
 
-    let mut port = 42426_u16;
+    let mut port = DEFAULT_TRANSFER_PORT;
     let mut download_dir = PathBuf::from("./downloads");
+    let mut auto_accept = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -88,6 +85,9 @@ fn run_receive(args: &[String]) {
                 download_dir = PathBuf::from(&args[i + 1]);
                 i += 1;
             }
+            "--auto-accept" => {
+                auto_accept = true;
+            }
             _ => {}
         }
         i += 1;
@@ -95,107 +95,108 @@ fn run_receive(args: &[String]) {
 
     if let Err(e) = fs::create_dir_all(&download_dir) {
         eprintln!(
-            "Failed to create download directory {}: {e}",
+            "Failed to create download dir {}: {e}",
             download_dir.display()
         );
         return;
     }
 
-    println!("[*] Initializing FastDrop Receiver Engine...");
-    println!("[*] Storage Root: {}", download_dir.display());
-    println!("[*] TCP Port:     {port}");
-    println!("[*] UDP Beacon:   42425");
-
-    let device_id = format!("host-{}", std::process::id());
-    let mut config = ControllerConfig::new(
-        device_id,
-        String::from("FastDrop CLI Receiver"),
-        DeviceType::Desktop,
+    let mut cfg = ControllerConfig::new(
+        cli_data_dir("rx"),
         &download_dir,
+        String::from("FastDrop CLI Receiver"),
+        DeviceType::current_os(),
     );
-    config.tcp_port = port;
+    cfg.transfer_port = port;
 
-    let controller = Arc::new(FastDropController::new(config, [77_u8; 32]));
-    if let Err(e) = controller.start_receiver() {
-        eprintln!("[!] Receiver startup error: {e}");
+    let ctrl = match FastDropController::new(cfg) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            eprintln!("[!] Initialization error: {e}");
+            return;
+        }
+    };
+
+    let mut settings = ctrl.settings();
+    settings.requires_approval = !auto_accept;
+    settings.download_dir = download_dir.display().to_string();
+    settings.transfer_port = port;
+    let _ = ctrl.update_settings(settings);
+
+    if let Err(e) = ctrl.start_services() {
+        eprintln!("[!] Failed starting receiver services: {e}");
         return;
     }
 
-    println!("[✓] Receiver active & listening for incoming connections!");
-    println!("[*] Waiting for sender... (Press Ctrl+C to stop)");
+    let summary = ctrl.local_device_summary();
+    println!("[*] Device ID:    {}", summary.device_id);
+    println!("[*] Fingerprint:  {}", summary.fingerprint);
+    println!(
+        "[*] Primary IP:   {}",
+        summary.primary_ip.as_deref().unwrap_or("Unavailable")
+    );
+    println!("[*] HTTPS Port:   {port}");
+    println!("[*] Storage Root: {}", download_dir.display());
+    println!("[*] Waiting for incoming transfer... (Ctrl+C to stop)");
 
-    let ctrl_clone = Arc::clone(&controller);
-    let mut last_state = SessionState::Idle;
-
+    let mut last_state = TransferState::Idle;
     loop {
-        let snap = ctrl_clone.progress_snapshot();
+        let snap = ctrl.progress_snapshot();
         if snap.state != last_state {
-            println!("\n[STATE CHANGE] Engine transitioned to: {:?}", snap.state);
+            println!("\n[STATE] {:?}", snap.state);
             last_state = snap.state;
-
-            if snap.state == SessionState::Authenticating {
-                if let Some(pin) = &snap.sas_code {
-                    println!("\n------------------------------------------------");
-                    println!(" >>> INCOMING CONNECTION DETECTED <<<");
-                    println!(" Verification PIN: [ {} ]", pin);
-                    println!(" Automatically approving pairing for CLI session...");
-                    println!("------------------------------------------------\n");
-                    ctrl_clone.accept_pair();
+            if snap.state == TransferState::AwaitingAcceptance {
+                if let Some(tid) = &snap.transfer_id {
+                    println!(
+                        "[OFFER] Incoming {} bytes from {}. Auto-approving CLI transfer...",
+                        snap.total_bytes,
+                        snap.remote_peer_name.as_deref().unwrap_or("Sender")
+                    );
+                    let _ = ctrl.accept_offer(tid);
                 }
-            } else if snap.state == SessionState::Completed {
-                println!("\n================================================");
-                println!(" [✓] TRANSFER COMPLETED & VERIFIED SUCCESSFULLY!");
+            } else if snap.state == TransferState::Completed {
                 println!(
-                    " Total Received: {} bytes ({} files)",
-                    snap.bytes_transferred, snap.total_files
+                    "\n[OK] Transfer completed & SHA-256 verified ({} bytes).",
+                    snap.bytes_transferred
                 );
-                println!(" Destination:    {}", download_dir.display());
-                println!("================================================\n");
                 break;
-            } else if let SessionState::Failed(code) = snap.state {
-                eprintln!("\n[!] Transfer failed with error code: {code:?}");
+            } else if snap.state.is_terminal() {
+                eprintln!(
+                    "\n[!] Transfer ended: {:?} ({:?})",
+                    snap.state, snap.error_message
+                );
                 break;
             }
         }
-
-        if snap.state == SessionState::Transferring && snap.total_bytes > 0 {
-            let percent = (snap.bytes_transferred as f64 / snap.total_bytes as f64) * 100.0;
+        if snap.state == TransferState::Transferring && snap.total_bytes > 0 {
+            let pct = (snap.bytes_transferred as f64 / snap.total_bytes as f64) * 100.0;
             print!(
-                "\r[*] Receiving: [{:>5.1}%] {:>8.2} MB/s | {} / {} bytes",
-                percent, snap.speed_mbps, snap.bytes_transferred, snap.total_bytes
+                "\r[*] Receiving {}: [{pct:>5.1}%] {:.2} MB/s ({}/{})",
+                snap.current_file, snap.speed_mbps, snap.bytes_transferred, snap.total_bytes
             );
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }
-
         thread::sleep(Duration::from_millis(100));
     }
-
-    controller.stop_receiver();
+    ctrl.stop_services();
 }
-
-// ----------------------------------------------------------------------------
-// SEND COMMAND
-// ----------------------------------------------------------------------------
 
 fn run_send(args: &[String]) {
     print_banner();
-
-    let mut target_addr_str: Option<String> = None;
-    let mut file_paths: Vec<PathBuf> = Vec::new();
+    let mut target_str: Option<String> = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--peer" | "-p" => {
-                if i + 1 < args.len() {
-                    target_addr_str = Some(args[i + 1].clone());
-                    i += 1;
-                }
+            "--peer" | "-p" if i + 1 < args.len() => {
+                target_str = Some(args[i + 1].clone());
+                i += 1;
             }
             "--files" | "-f" => {
                 i += 1;
                 while i < args.len() && !args[i].starts_with('-') {
-                    file_paths.push(PathBuf::from(&args[i]));
+                    paths.push(PathBuf::from(&args[i]));
                     i += 1;
                 }
                 continue;
@@ -205,87 +206,69 @@ fn run_send(args: &[String]) {
         i += 1;
     }
 
-    let Some(target_addr_str) = target_addr_str else {
-        eprintln!("[!] Missing required parameter: --peer <IP:PORT>");
-        print_usage();
+    let Some(target_str) = target_str else {
+        eprintln!("[!] Missing --peer <IP[:PORT]>");
         return;
     };
-
-    if file_paths.is_empty() {
-        eprintln!("[!] Missing required parameter: --files <PATH...>");
-        print_usage();
+    if paths.is_empty() {
+        eprintln!("[!] Missing --files <PATH...>");
         return;
     }
 
-    let target_addr: SocketAddr = match target_addr_str.parse() {
-        Ok(addr) => addr,
-        Err(e) => {
-            eprintln!("[!] Invalid target address '{target_addr_str}': {e}");
-            return;
-        }
+    let target_addr: SocketAddr = if let Ok(sa) = target_str.parse() {
+        sa
+    } else if let Ok(ip) = target_str.parse::<std::net::IpAddr>() {
+        SocketAddr::new(ip, DEFAULT_TRANSFER_PORT)
+    } else {
+        eprintln!("[!] Invalid peer address '{target_str}'");
+        return;
     };
 
-    // Expand directories and files
-    let mut files_to_send: Vec<(String, PathBuf)> = Vec::new();
-    for p in file_paths {
+    let mut files_to_send = Vec::new();
+    for p in paths {
         if p.is_dir() {
             collect_directory_files(&p, &p, &mut files_to_send);
         } else if p.is_file() {
-            let rel_name = p
+            let name = p
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            files_to_send.push((rel_name, p));
+            files_to_send.push((name, p));
         } else {
-            eprintln!("[!] Warning: Path does not exist: {}", p.display());
+            eprintln!("[!] Skipping missing path: {}", p.display());
         }
     }
-
     if files_to_send.is_empty() {
-        eprintln!("[!] No valid files found to send.");
+        eprintln!("[!] No valid files found.");
         return;
     }
 
-    println!("[*] Target Peer: {}", target_addr);
-    println!("[*] Files queued for transfer: {}", files_to_send.len());
-    for (rel, disk) in &files_to_send {
-        let size = fs::metadata(disk).map_or(0, |m| m.len());
-        println!("    • {} ({} bytes)", rel, size);
-    }
-
-    let config = ControllerConfig::new(
-        String::from("cli-sender"),
-        String::from("FastDrop CLI Sender"),
-        DeviceType::Desktop,
+    let mut cfg = ControllerConfig::new(
+        cli_data_dir("tx"),
         std::env::temp_dir(),
+        String::from("FastDrop CLI Sender"),
+        DeviceType::current_os(),
     );
-    let controller = FastDropController::new(config, [88_u8; 32]);
+    cfg.transfer_port = 53399;
+    let ctrl = match FastDropController::new(cfg) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[!] Init error: {e}");
+            return;
+        }
+    };
 
-    println!("\n[*] Connecting to target peer over TCP...");
-    let start_time = Instant::now();
-
-    match controller.send_files(target_addr, &files_to_send) {
-        Ok(()) => {
-            let elapsed = start_time.elapsed().as_secs_f64();
-            let snap = controller.progress_snapshot();
+    let start = Instant::now();
+    match ctrl.send_files(target_addr, None, None, &files_to_send) {
+        Ok(tid) => {
+            let elapsed = start.elapsed().as_secs_f64();
+            let snap = ctrl.progress_snapshot();
             let mb = snap.total_bytes as f64 / (1024.0 * 1024.0);
             let mbps = if elapsed > 0.0 { mb / elapsed } else { 0.0 };
-
-            println!("\n================================================");
-            println!(" [✓] BATCH TRANSFER COMPLETED SUCCESSFULLY!");
-            println!(
-                " Total Transferred: {} bytes ({:.2} MB)",
-                snap.total_bytes, mb
-            );
-            println!(" Total Files:       {}", files_to_send.len());
-            println!(" Elapsed Time:      {:.2}s ({:.2} MB/s)", elapsed, mbps);
-            println!(" Receiver Verified: ✓");
-            println!("================================================\n");
+            println!("[OK] Transfer {tid} complete: {mb:.2} MB in {elapsed:.2}s ({mbps:.2} MB/s)");
         }
-        Err(e) => {
-            eprintln!("\n[!] Transfer failed: {e}");
-        }
+        Err(e) => eprintln!("[!] Transfer failed: {e}"),
     }
 }
 
@@ -297,158 +280,166 @@ fn collect_directory_files(root: &Path, current: &Path, out: &mut Vec<(String, P
                 collect_directory_files(root, &path, out);
             } else if path.is_file() {
                 if let Ok(rel) = path.strip_prefix(root) {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    out.push((rel_str, path));
+                    out.push((rel.to_string_lossy().replace('\\', "/"), path));
                 }
             }
         }
     }
 }
 
-// ----------------------------------------------------------------------------
-// DISCOVER COMMAND
-// ----------------------------------------------------------------------------
-
 fn run_discover(args: &[String]) {
     print_banner();
+    let timeout_secs = if args.len() >= 2 && (args[0] == "--timeout" || args[0] == "-t") {
+        args[1].parse::<u64>().unwrap_or(5)
+    } else {
+        5
+    };
 
-    let mut timeout_secs = 5_u64;
-    if args.len() >= 2 && (args[0] == "--timeout" || args[0] == "-t") {
-        if let Ok(s) = args[1].parse::<u64>() {
-            timeout_secs = s;
+    let cfg = ControllerConfig::new(
+        cli_data_dir("disc"),
+        std::env::temp_dir(),
+        String::from("FastDrop CLI Scanner"),
+        DeviceType::current_os(),
+    );
+    let ctrl = match FastDropController::new(cfg) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[!] Init error: {e}");
+            return;
         }
+    };
+    if let Err(e) = ctrl.start_discovery() {
+        eprintln!("[!] Discovery error: {e}");
+        return;
     }
 
-    println!("[*] Listening for UDP discovery beacons (Port 42425)...");
-    println!("[*] Scanning for {timeout_secs} seconds...\n");
-
-    let config = ControllerConfig::new(
-        String::from("scanner"),
-        String::from("FastDrop Scanner"),
-        DeviceType::Desktop,
-        std::env::temp_dir(),
-    );
-    let controller = FastDropController::new(config, [12_u8; 32]);
-    controller.start_discovery();
-
+    println!("[*] Discovering peers for {timeout_secs}s...");
     let start = Instant::now();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
+    let mut seen = HashSet::new();
     while start.elapsed() < Duration::from_secs(timeout_secs) {
-        let peers = controller.active_peers(Duration::from_secs(10));
-        for p in peers {
-            if seen.insert(p.peer_id.clone()) {
-                println!("  [FOUND] Nearby Device:");
-                println!("          • Name:      {}", p.display_name);
-                println!("          • ID:        {}", p.peer_id);
-                println!("          • Type:      {:?}", p.device_type);
-                println!("          • Endpoints: {:?}", p.addresses);
-                println!();
+        for p in ctrl.active_peers() {
+            if seen.insert(p.device_id.clone()) {
+                println!(
+                    "  [FOUND] {} ({:?}) -> {:?} [{}]",
+                    p.alias, p.platform, p.addresses, p.fingerprint
+                );
             }
         }
         thread::sleep(Duration::from_millis(200));
     }
-
-    controller.stop_discovery();
-    println!(
-        "[*] Discovery scan complete. Found {} device(s).",
-        seen.len()
-    );
+    ctrl.stop_discovery();
+    println!("[*] Discovery finished ({} peer(s)).", seen.len());
 }
 
-// ----------------------------------------------------------------------------
-// BENCHMARK COMMAND
-// ----------------------------------------------------------------------------
+fn run_diagnostics() {
+    print_banner();
+    let cfg = ControllerConfig::new(
+        cli_data_dir("diag"),
+        std::env::temp_dir(),
+        String::from("FastDrop CLI Diagnostics"),
+        DeviceType::current_os(),
+    );
+    let Ok(ctrl) = FastDropController::new(cfg) else {
+        return;
+    };
+    let diag = ctrl.diagnostics_report();
+    println!("Device ID:   {}", diag.device_id);
+    println!("Fingerprint: {}", diag.fingerprint);
+    println!(
+        "Primary IP:  {}",
+        diag.primary_ip.as_deref().unwrap_or("None")
+    );
+    println!("Interfaces:  {}", diag.discovery.active_interfaces.len());
+    for iface in &diag.discovery.active_interfaces {
+        println!(
+            "  - {} : {} (bcast={:?}, virtual={}, hotspot={})",
+            iface.name, iface.ip, iface.broadcast, iface.is_virtual, iface.is_hotspot
+        );
+    }
+    for hint in &diag.troubleshooting_hints {
+        println!("Hint: {hint}");
+    }
+}
 
 fn run_benchmark(args: &[String]) {
     print_banner();
+    let size_mb = if args.len() >= 2 && (args[0] == "--size-mb" || args[0] == "-s") {
+        args[1].parse::<usize>().unwrap_or(50)
+    } else {
+        50
+    };
 
-    let mut size_mb = 100_usize;
-    if args.len() >= 2 && (args[0] == "--size-mb" || args[0] == "-s") {
-        if let Ok(s) = args[1].parse::<usize>() {
-            size_mb = s;
-        }
-    }
-
-    let temp_root = std::env::temp_dir().join("fastdrop_bench_root");
+    let temp_root = std::env::temp_dir().join("fastdrop_v2_bench");
     let _ = fs::remove_dir_all(&temp_root);
-    let rx_dir = temp_root.join("rx");
-    let tx_dir = temp_root.join("tx");
-    fs::create_dir_all(&rx_dir).expect("create rx");
-    fs::create_dir_all(&tx_dir).expect("create tx");
+    let rx_dl = temp_root.join("rx_dl");
+    let tx_src = temp_root.join("tx_src");
+    let _ = fs::create_dir_all(&rx_dl);
+    let _ = fs::create_dir_all(&tx_src);
 
-    println!("[*] FASTDROP LOCAL STREAMING BENCHMARK");
-    println!("[*] Generating {size_mb} MB synthetic test file on disk...");
-
-    let test_file = tx_dir.join("benchmark.bin");
-    let chunk_pattern = vec![0xAA_u8; 1024 * 1024]; // 1 MB buffer
+    let test_file = tx_src.join("bench.bin");
+    let chunk = vec![0xAB_u8; 1024 * 1024];
     {
         use std::io::Write;
-        let mut f = fs::File::create(&test_file).expect("create bench file");
-        for _ in 0..size_mb {
-            f.write_all(&chunk_pattern).expect("write bench chunk");
+        if let Ok(mut f) = fs::File::create(&test_file) {
+            for _ in 0..size_mb {
+                let _ = f.write_all(&chunk);
+            }
         }
     }
-    println!(
-        "[✓] Test file created: {} ({} MB)",
-        test_file.display(),
-        size_mb
+
+    let mut rx_cfg = ControllerConfig::new(
+        temp_root.join("rx_data"),
+        &rx_dl,
+        String::from("Bench RX"),
+        DeviceType::current_os(),
     );
+    rx_cfg.transfer_port = 54517;
+    rx_cfg.discovery_port = 54518;
+    let Ok(rx_ctrl) = FastDropController::new(rx_cfg) else {
+        return;
+    };
+    let mut s = rx_ctrl.settings();
+    s.requires_approval = false;
+    let _ = rx_ctrl.update_settings(s);
+    if let Err(e) = rx_ctrl.start_services() {
+        eprintln!("[!] Bench RX failed: {e}");
+        return;
+    }
 
-    let rx_port = 42498_u16;
-    let mut rx_config = ControllerConfig::new(
-        String::from("bench-rx"),
-        String::from("Benchmark Receiver"),
-        DeviceType::Desktop,
-        &rx_dir,
+    let mut tx_cfg = ControllerConfig::new(
+        temp_root.join("tx_data"),
+        temp_root.join("tx_dl"),
+        String::from("Bench TX"),
+        DeviceType::current_os(),
     );
-    rx_config.tcp_port = rx_port;
-    let rx_ctrl = Arc::new(FastDropController::new(rx_config, [1_u8; 32]));
-    rx_ctrl.start_receiver().expect("start rx");
+    tx_cfg.transfer_port = 54519;
+    tx_cfg.discovery_port = 54520;
+    let Ok(tx_ctrl) = FastDropController::new(tx_cfg) else {
+        return;
+    };
 
-    let rx_clone = Arc::clone(&rx_ctrl);
-    let approver = thread::spawn(move || {
-        for _ in 0..100 {
-            if rx_clone.current_state() == SessionState::Authenticating {
-                rx_clone.accept_pair();
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    });
+    let target: SocketAddr = match "127.0.0.1:54517".parse() {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    let start = Instant::now();
+    if let Err(e) = tx_ctrl.send_files(
+        target,
+        None,
+        None,
+        &[(String::from("bench.bin"), test_file)],
+    ) {
+        eprintln!("[!] Loopback benchmark failed: {e}");
+    } else {
+        let secs = start.elapsed().as_secs_f64();
+        let mb_s = size_mb as f64 / secs;
+        println!(
+            "Loopback HTTPS/TLS Benchmark: {size_mb} MB in {secs:.3}s = {mb_s:.2} MB/s ({:.2} Mbps)",
+            mb_s * 8.0
+        );
+        println!("Note: Loopback throughput does not represent real Wi-Fi transfer performance.");
+    }
 
-    let tx_config = ControllerConfig::new(
-        String::from("bench-tx"),
-        String::from("Benchmark Sender"),
-        DeviceType::Desktop,
-        &tx_dir,
-    );
-    let tx_ctrl = FastDropController::new(tx_config, [2_u8; 32]);
-
-    println!("[*] Starting TCP transfer stream across loopback socket...");
-    let start_instant = Instant::now();
-    let target: SocketAddr = format!("127.0.0.1:{rx_port}").parse().expect("parse addr");
-    let batch = vec![(String::from("bench/benchmark.bin"), test_file)];
-
-    tx_ctrl.send_files(target, &batch).expect("transfer");
-    approver.join().expect("join approver");
-    thread::sleep(Duration::from_millis(100));
-
-    let duration = start_instant.elapsed().as_secs_f64();
-    let throughput_mb_s = size_mb as f64 / duration;
-
-    println!("\n================================================");
-    println!(" BENCHMARK RESULTS:");
-    println!(" Transferred:   {} MB", size_mb);
-    println!(" Elapsed Time:  {:.3} seconds", duration);
-    println!(
-        " Throughput:    {:.2} MB/s ({:.2} Mbps)",
-        throughput_mb_s,
-        throughput_mb_s * 8.0
-    );
-    println!(" Verified:      ✓ (SHA-256 integrity match)");
-    println!("================================================\n");
-
-    rx_ctrl.stop_receiver();
+    rx_ctrl.stop_services();
     let _ = fs::remove_dir_all(&temp_root);
 }

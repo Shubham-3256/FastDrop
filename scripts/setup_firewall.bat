@@ -1,10 +1,10 @@
 @echo off
-:: FastDrop Windows Firewall Configuration Script
-:: This script configures Windows Defender Firewall to allow FastDrop local file transfers
-:: across Wi-Fi and mobile hotspots (both Private and Public network profiles).
+:: FastDrop 2.0 Windows Firewall Configuration Script
+:: Configures Windows Defender Firewall to allow FastDrop HTTPS transfers,
+:: UDP multicast/broadcast discovery, and optional Browser Gateway across LAN and hotspots.
 
 echo =======================================================
-echo   FastDrop - Configuring Windows Defender Firewall
+echo   FastDrop 2.0 - Configuring Windows Defender Firewall
 echo =======================================================
 echo.
 
@@ -16,19 +16,24 @@ if %errorLevel% neq 0 (
     exit /b
 )
 
-echo [+] Adding rule for FastDrop Web Server (Port 8080 TCP)...
+:: Remove legacy 1.x rules if present
 netsh advfirewall firewall delete rule name="FastDrop Web Server" >nul 2>&1
-netsh advfirewall firewall add rule name="FastDrop Web Server" dir=in action=allow protocol=TCP localport=8080 profile=any >nul
-
-echo [+] Adding rule for FastDrop Native TCP Engine (Port 42426 TCP)...
 netsh advfirewall firewall delete rule name="FastDrop TCP Transfer" >nul 2>&1
-netsh advfirewall firewall add rule name="FastDrop TCP Transfer" dir=in action=allow protocol=TCP localport=42426 profile=any >nul
-
-echo [+] Adding rule for FastDrop Discovery Beacon (Port 42424 UDP)...
 netsh advfirewall firewall delete rule name="FastDrop UDP Discovery" >nul 2>&1
-netsh advfirewall firewall add rule name="FastDrop UDP Discovery" dir=in action=allow protocol=UDP localport=42424 profile=any >nul
 
-echo [+] Adding application rule for FastDrop.exe...
+echo [+] Adding rule for FastDrop 2.0 HTTPS Transfer Server (Port 53317 TCP)...
+netsh advfirewall firewall delete rule name="FastDrop 2.0 HTTPS Transfer" >nul 2>&1
+netsh advfirewall firewall add rule name="FastDrop 2.0 HTTPS Transfer" dir=in action=allow protocol=TCP localport=53317 profile=any >nul
+
+echo [+] Adding rule for FastDrop 2.0 Discovery Beacon (Port 53318 UDP)...
+netsh advfirewall firewall delete rule name="FastDrop 2.0 UDP Discovery" >nul 2>&1
+netsh advfirewall firewall add rule name="FastDrop 2.0 UDP Discovery" dir=in action=allow protocol=UDP localport=53318 profile=any >nul
+
+echo [+] Adding rule for FastDrop 2.0 Optional Browser Gateway (Port 53319 TCP)...
+netsh advfirewall firewall delete rule name="FastDrop 2.0 Browser Gateway" >nul 2>&1
+netsh advfirewall firewall add rule name="FastDrop 2.0 Browser Gateway" dir=in action=allow protocol=TCP localport=53319 profile=any >nul
+
+echo [+] Adding application rule for FastDrop.exe if present...
 set "EXE_PATH=%~dp0..\FastDrop.exe"
 if exist "%EXE_PATH%" (
     netsh advfirewall firewall delete rule name="FastDrop Application" >nul 2>&1
@@ -39,8 +44,7 @@ if exist "%EXE_PATH%" (
 echo.
 echo =======================================================
 echo   [SUCCESS] Firewall rules configured successfully!
-echo   Phones and local devices can now connect to FastDrop
-echo   over Wi-Fi and mobile hotspots.
+echo   TCP 53317 (HTTPS), UDP 53318 (Discovery), TCP 53319 (Browser Gateway)
 echo =======================================================
 echo.
 pause

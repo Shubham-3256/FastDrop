@@ -1,61 +1,68 @@
 #![forbid(unsafe_code)]
-#![doc = "High-level `FastDrop` Application Controller connecting UI commands, background discovery, pairing, and TCP transfer engines."]
+#![doc = "Unified `FastDrop` 2.0 Application Controller integrating discovery, TLS identity, HTTPS transfer, SQLite persistence, and network diagnostics."]
 
+use crate::db::{AppSettingsRecord, LocalDatabase, TransferHistoryRecord, TrustedDeviceRecord};
+use fastdrop_crypto::DeviceTlsIdentity;
 use fastdrop_discovery::{
-    DeviceType, DiscoveryBeacon, DiscoverySocket, PeerInfo, PeerRegistry, DEFAULT_DISCOVERY_PORT,
-    DEFAULT_PEER_TTL_SECONDS,
+    detect_active_interfaces, DiscoveryDiagnostics, DiscoveryService, LocalDiscoveryProfile,
+    NetworkInterfaceInfo, PeerInfo, DEFAULT_PEER_TTL_SECONDS,
 };
-use fastdrop_observability::MetricsCollector;
-pub use fastdrop_protocol::{
-    FailureCode, MessageKind, SessionState, WireFrame, PROTOCOL_NAME, PROTOCOL_VERSION,
+use fastdrop_observability::{init_tracing, LogEntry, LogLevel, MetricsCollector};
+use fastdrop_protocol::{
+    DeviceInfoDto, DeviceType, DuplicatePolicy, TransferState, DEFAULT_DISCOVERY_PORT,
+    DEFAULT_MULTICAST_ADDR, DEFAULT_TRANSFER_PORT, PROTOCOL_VERSION,
 };
-use fastdrop_session::SessionController;
-use fastdrop_transfer::{ReceiverSession, SenderSession};
-use fastdrop_transport_tcp::{TcpTransportListener, TcpTransportStream};
-
-use std::net::SocketAddr;
+use fastdrop_storage::available_space_bytes;
+use fastdrop_transfer::{
+    hash_outbound_file, probe_peer_device, send_files_to_peer, BrowserGatewayServer,
+    BrowserGatewayStatus, GatewaySharedFile, OutboundFileSpec, ReceiverConfig,
+    TransferClientIdentity, TransferEvent, TransferServer,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-pub const DEFAULT_TCP_TRANSFER_PORT: u16 = 42426;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
+use tokio::sync::broadcast;
 
 #[derive(Debug, Clone)]
 pub struct ControllerConfig {
-    pub device_id: String,
-    pub display_name: String,
-    pub device_type: DeviceType,
+    pub data_dir: PathBuf,
     pub download_dir: PathBuf,
-    pub tcp_port: u16,
-    pub udp_port: u16,
-    pub chunk_size: u64,
+    pub default_alias: String,
+    pub platform: DeviceType,
+    pub transfer_port: u16,
+    pub discovery_port: u16,
 }
 
 impl ControllerConfig {
     #[must_use]
     pub fn new(
-        device_id: String,
-        display_name: String,
-        device_type: DeviceType,
+        data_dir: impl AsRef<Path>,
         download_dir: impl AsRef<Path>,
+        default_alias: String,
+        platform: DeviceType,
     ) -> Self {
         Self {
-            device_id,
-            display_name,
-            device_type,
+            data_dir: data_dir.as_ref().to_path_buf(),
             download_dir: download_dir.as_ref().to_path_buf(),
-            tcp_port: DEFAULT_TCP_TRANSFER_PORT,
-            udp_port: DEFAULT_DISCOVERY_PORT,
-            chunk_size: 1024 * 1024, // 1 MB default chunk size
+            default_alias,
+            platform,
+            transfer_port: DEFAULT_TRANSFER_PORT,
+            discovery_port: DEFAULT_DISCOVERY_PORT,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransferProgressSnapshot {
-    pub state: SessionState,
+    pub transfer_id: Option<String>,
+    pub is_sender: bool,
+    pub state: TransferState,
     pub bytes_transferred: u64,
     pub total_bytes: u64,
     pub current_file: String,
@@ -65,12 +72,15 @@ pub struct TransferProgressSnapshot {
     pub eta_seconds: u64,
     pub sas_code: Option<String>,
     pub remote_peer_name: Option<String>,
+    pub error_message: Option<String>,
 }
 
 impl Default for TransferProgressSnapshot {
     fn default() -> Self {
         Self {
-            state: SessionState::Idle,
+            transfer_id: None,
+            is_sender: true,
+            state: TransferState::Idle,
             bytes_transferred: 0,
             total_bytes: 0,
             current_file: String::new(),
@@ -80,648 +90,934 @@ impl Default for TransferProgressSnapshot {
             eta_seconds: 0,
             sas_code: None,
             remote_peer_name: None,
+            error_message: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnosticsReport {
+    pub app_version: String,
+    pub protocol_version: String,
+    pub device_id: String,
+    pub alias: String,
+    pub platform: DeviceType,
+    pub fingerprint: String,
+    pub transfer_server_running: bool,
+    pub transfer_port: u16,
+    pub transfer_server_error: Option<String>,
+    pub discovery: DiscoveryDiagnostics,
+    pub primary_ip: Option<String>,
+    pub download_dir: String,
+    pub available_storage_bytes: Option<u64>,
+    pub storage_error: Option<String>,
+    pub troubleshooting_hints: Vec<String>,
+    pub recent_logs: Vec<LogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDeviceSummary {
+    pub device_id: String,
+    pub alias: String,
+    pub platform: DeviceType,
+    pub fingerprint: String,
+    pub transfer_port: u16,
+    pub discovery_port: u16,
+    pub download_dir: String,
+    pub primary_ip: Option<String>,
+    pub is_hotspot: bool,
+    pub hotspot_type: Option<String>,
 }
 
 pub struct FastDropController {
-    config: ControllerConfig,
-    registry: PeerRegistry,
+    runtime: Option<Runtime>,
+    rt_handle: Handle,
+    db: Arc<LocalDatabase>,
+    identity: Arc<DeviceTlsIdentity>,
+    device_id: String,
+    settings: Mutex<AppSettingsRecord>,
+    discovery: DiscoveryService,
+    server: Arc<TransferServer>,
+    gateway: Arc<BrowserGatewayServer>,
     metrics: MetricsCollector,
-    seed: [u8; 32],
-    state: Arc<Mutex<SessionState>>,
     snapshot: Arc<Mutex<TransferProgressSnapshot>>,
     is_paused: Arc<AtomicBool>,
     is_cancelled: Arc<AtomicBool>,
-    discovery_running: Arc<AtomicBool>,
-    discovery_handles: Mutex<Vec<JoinHandle<()>>>,
-    receiver_running: Arc<AtomicBool>,
-    receiver_handle: Mutex<Option<JoinHandle<()>>>,
-    pending_pair_response: Arc<Mutex<Option<bool>>>,
+    events_tx: broadcast::Sender<TransferEvent>,
 }
 
 impl FastDropController {
-    #[must_use]
-    pub fn new(config: ControllerConfig, seed: [u8; 32]) -> Self {
-        Self {
-            config,
-            registry: PeerRegistry::new(),
-            metrics: MetricsCollector::new(),
-            seed,
-            state: Arc::new(Mutex::new(SessionState::Idle)),
-            snapshot: Arc::new(Mutex::new(TransferProgressSnapshot::default())),
-            is_paused: Arc::new(AtomicBool::new(false)),
-            is_cancelled: Arc::new(AtomicBool::new(false)),
-            discovery_running: Arc::new(AtomicBool::new(false)),
-            discovery_handles: Mutex::new(Vec::new()),
-            receiver_running: Arc::new(AtomicBool::new(false)),
-            receiver_handle: Mutex::new(None),
-            pending_pair_response: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    #[must_use]
-    pub fn config(&self) -> &ControllerConfig {
-        &self.config
-    }
-
-    #[must_use]
-    pub fn metrics(&self) -> &MetricsCollector {
-        &self.metrics
-    }
-
-    #[must_use]
-    pub fn current_state(&self) -> SessionState {
-        self.state.lock().map_or(SessionState::Idle, |s| *s)
-    }
-
-    #[must_use]
-    pub fn progress_snapshot(&self) -> TransferProgressSnapshot {
-        self.snapshot
-            .lock()
-            .map_or_else(|_| TransferProgressSnapshot::default(), |s| s.clone())
-    }
-
-    /// List active peers discovered within TTL window.
-    #[must_use]
-    pub fn active_peers(&self, ttl: Duration) -> Vec<PeerInfo> {
-        self.registry.active_peers(ttl)
-    }
-
-    // ------------------------------------------------------------------------
-    // DISCOVERY LIFECYCLE
-    // ------------------------------------------------------------------------
-
-    /// Start active background UDP beacon broadcasting and socket listening.
-    pub fn start_discovery(&self) {
-        if self.discovery_running.swap(true, Ordering::SeqCst) {
-            return; // Already running
-        }
-
-        if let Ok(mut s) = self.state.lock() {
-            if *s == SessionState::Idle {
-                *s = SessionState::Discovering;
-            }
-        }
-
-        let stop_flag = Arc::clone(&self.discovery_running);
-        let registry = self.registry.clone();
-        let my_peer_id_listener = self.config.device_id.clone();
-        let my_peer_id_broadcaster = self.config.device_id.clone();
-        let my_name = self.config.display_name.clone();
-        let my_type = self.config.device_type;
-        let udp_port = self.config.udp_port;
-        let tcp_port = self.config.tcp_port;
-
-        // 1. Background Listener Thread
-        let stop_listener = Arc::clone(&stop_flag);
-        let listener_handle = thread::spawn(move || {
-            let bind_addr = format!("0.0.0.0:{udp_port}");
-            if let Ok(socket) = DiscoverySocket::bind(&bind_addr) {
-                while stop_listener.load(Ordering::SeqCst) {
-                    if let Ok(Some((beacon, _src))) = socket.recv_beacon() {
-                        if beacon.peer.peer_id != my_peer_id_listener {
-                            registry.register_peer(beacon.peer);
-                        }
-                    }
-                    let _ = registry.prune_expired(Duration::from_secs(DEFAULT_PEER_TTL_SECONDS));
-                    thread::sleep(Duration::from_millis(50));
-                }
-            }
-        });
-
-        // 2. Background Broadcaster Thread
-        let stop_broadcaster = Arc::clone(&stop_flag);
-        let broadcaster_handle = thread::spawn(move || {
-            if let Ok(socket) = DiscoverySocket::bind("0.0.0.0:0") {
-                let targets: Vec<SocketAddr> = vec![
-                    format!("255.255.255.255:{udp_port}").parse().ok(),
-                    format!("127.0.0.1:{udp_port}").parse().ok(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-
-                let mut nonce = 100_u64;
-                while stop_broadcaster.load(Ordering::SeqCst) {
-                    let mut peer =
-                        PeerInfo::new(my_peer_id_broadcaster.clone(), my_name.clone(), my_type);
-                    peer.addresses = vec![format!("127.0.0.1:{tcp_port}")];
-
-                    let beacon = DiscoveryBeacon {
-                        protocol_version: String::from(PROTOCOL_VERSION),
-                        peer,
-                        nonce,
-                    };
-                    nonce = nonce.wrapping_add(1);
-
-                    for target in &targets {
-                        let _ = socket.send_beacon(&beacon, *target);
-                    }
-                    thread::sleep(Duration::from_millis(1500));
-                }
-            }
-        });
-
-        if let Ok(mut handles) = self.discovery_handles.lock() {
-            handles.push(listener_handle);
-            handles.push(broadcaster_handle);
-        }
-    }
-
-    /// Stop background discovery threads.
-    pub fn stop_discovery(&self) {
-        self.discovery_running.store(false, Ordering::SeqCst);
-        if let Ok(mut handles) = self.discovery_handles.lock() {
-            handles.clear();
-        }
-        if let Ok(mut s) = self.state.lock() {
-            if *s == SessionState::Discovering {
-                *s = SessionState::Idle;
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // RECEIVER MODE LIFECYCLE
-    // ------------------------------------------------------------------------
-
-    /// Start TCP receiver listener on configured port and await incoming sender connection.
+    /// Initialize the unified `FastDrop` 2.0 controller, SQLite database, and TLS identity.
     ///
     /// # Errors
     ///
-    /// Returns error string if socket cannot be bound.
-    #[allow(
-        clippy::too_many_lines,
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss
-    )]
-    pub fn start_receiver(&self) -> Result<(), String> {
-        if self.receiver_running.swap(true, Ordering::SeqCst) {
-            return Ok(()); // Already running
-        }
+    /// Returns error string if database, TLS identity, or Tokio runtime fails to initialize.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn new(config: ControllerConfig) -> Result<Self, String> {
+        init_tracing();
 
-        self.start_discovery(); // Ensure receiver is discoverable by senders
+        let (runtime, rt_handle) = if let Ok(h) = Handle::try_current() {
+            (None, h)
+        } else {
+            let rt = RuntimeBuilder::new_multi_thread()
+                .enable_all()
+                .thread_name("fastdrop-core")
+                .build()
+                .map_err(|e| format!("Failed creating Tokio runtime: {e}"))?;
+            let h = rt.handle().clone();
+            (Some(rt), h)
+        };
 
-        let bind_addr = format!("0.0.0.0:{}", self.config.tcp_port);
-        let listener = TcpTransportListener::bind(&bind_addr)
-            .map_err(|e| format!("Failed to bind TCP listener on {bind_addr}: {e:?}"))?;
+        let db = Arc::new(LocalDatabase::open(&config.data_dir.join("fastdrop.db"))?);
+        let device_id = db.load_or_create_device_id(&config.default_alias, config.platform)?;
 
-        let receiver_stop = Arc::clone(&self.receiver_running);
-        let state_arc = Arc::clone(&self.state);
-        let snapshot_arc = Arc::clone(&self.snapshot);
-        let download_dir = self.config.download_dir.clone();
-        let my_seed = self.seed;
-        let is_cancelled = Arc::clone(&self.is_cancelled);
-        let is_paused = Arc::clone(&self.is_paused);
-        let pending_response = Arc::clone(&self.pending_pair_response);
+        let defaults = AppSettingsRecord {
+            alias: config.default_alias.clone(),
+            download_dir: config.download_dir.display().to_string(),
+            theme: String::from("system"),
+            transfer_port: config.transfer_port,
+            discovery_port: config.discovery_port,
+            requires_approval: true,
+            duplicate_policy: DuplicatePolicy::KeepBoth,
+            browser_gateway_enabled: false,
+        };
+        let settings = db.load_settings(&defaults)?;
 
-        let handle = thread::spawn(move || {
-            while receiver_stop.load(Ordering::SeqCst) {
-                if let Ok((mut stream, _remote_addr)) = listener.accept() {
-                    // 1. Incoming Pair Request
-                    if let Ok(frame) = stream.recv_frame() {
-                        if frame.kind == MessageKind::Pair && frame.payload.len() >= 32 {
-                            let mut sender_pk = [0_u8; 32];
-                            sender_pk.copy_from_slice(&frame.payload[0..32]);
+        let identity = Arc::new(
+            DeviceTlsIdentity::load_or_create(
+                &config.data_dir.join("identity"),
+                &device_id,
+                &settings.alias,
+            )
+            .map_err(|e| format!("TLS identity error: {e:?}"))?,
+        );
 
-                            let mut session = SessionController::new(
-                                String::from("rx-sess"),
-                                String::from("sender"),
-                                &my_seed,
-                                false,
-                            );
+        let multicast_addr: Ipv4Addr = DEFAULT_MULTICAST_ADDR
+            .parse()
+            .unwrap_or_else(|_| Ipv4Addr::new(224, 0, 0, 167));
 
-                            let local_pk = session.initiate_pairing().unwrap_or([0_u8; 32]);
-                            let sas_code = session
-                                .receive_remote_public_key(sender_pk)
-                                .unwrap_or_else(|_| String::from("000000"));
+        let discovery = DiscoveryService::new(LocalDiscoveryProfile {
+            device_id: device_id.clone(),
+            alias: settings.alias.clone(),
+            platform: config.platform,
+            transfer_port: settings.transfer_port,
+            discovery_port: settings.discovery_port,
+            fingerprint: identity.fingerprint.clone(),
+            multicast_addr,
+        });
 
-                            if let Ok(mut s) = state_arc.lock() {
-                                *s = SessionState::Authenticating;
+        let (events_tx, _) = broadcast::channel(256);
+
+        let server = Arc::new(TransferServer::new(
+            ReceiverConfig {
+                device_id: device_id.clone(),
+                alias: settings.alias.clone(),
+                platform: config.platform,
+                port: settings.transfer_port,
+                download_dir: PathBuf::from(&settings.download_dir),
+                requires_approval: settings.requires_approval,
+                duplicate_policy: settings.duplicate_policy,
+            },
+            Arc::clone(&identity),
+            events_tx.clone(),
+        ));
+
+        let gateway = Arc::new(BrowserGatewayServer::new(
+            settings.alias.clone(),
+            PathBuf::from(&settings.download_dir),
+            settings.duplicate_policy,
+        ));
+
+        let snapshot = Arc::new(Mutex::new(TransferProgressSnapshot::default()));
+        let metrics = MetricsCollector::new();
+        metrics.log_event(
+            LogLevel::Info,
+            "CORE",
+            format!("FastDrop 2.0 core initialized (device_id={device_id})"),
+        );
+
+        let ctrl = Self {
+            runtime,
+            rt_handle,
+            db,
+            identity,
+            device_id,
+            settings: Mutex::new(settings),
+            discovery,
+            server,
+            gateway,
+            metrics,
+            snapshot,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            is_cancelled: Arc::new(AtomicBool::new(false)),
+            events_tx,
+        };
+
+        ctrl.sync_trusted_peers_to_server();
+        ctrl.spawn_event_listener();
+
+        Ok(ctrl)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn spawn_event_listener(&self) {
+        let mut rx = self.events_tx.subscribe();
+        let snap_arc = Arc::clone(&self.snapshot);
+        let db_arc = Arc::clone(&self.db);
+        let metrics = self.metrics.clone();
+
+        self.rt_handle.spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    TransferEvent::StateChanged {
+                        transfer_id,
+                        is_sender,
+                        state,
+                        peer_name,
+                        sas_code,
+                        error,
+                    } => {
+                        if let Ok(mut s) = snap_arc.lock() {
+                            s.transfer_id = Some(transfer_id.clone());
+                            s.is_sender = is_sender;
+                            s.state = state;
+                            s.remote_peer_name = Some(peer_name.clone());
+                            if sas_code.is_some() {
+                                s.sas_code = sas_code;
                             }
-                            if let Ok(mut snap) = snapshot_arc.lock() {
-                                snap.state = SessionState::Authenticating;
-                                snap.sas_code = Some(sas_code.clone());
-                                snap.remote_peer_name = Some(String::from("Nearby Sender"));
-                            }
-
-                            // Wait for user approval via accept_pair / reject_pair
-                            let approved = loop {
-                                if !receiver_stop.load(Ordering::SeqCst)
-                                    || is_cancelled.load(Ordering::SeqCst)
-                                {
-                                    break false;
-                                }
-                                if let Ok(mut guard) = pending_response.lock() {
-                                    if let Some(resp) = guard.take() {
-                                        break resp;
-                                    }
-                                }
-                                thread::sleep(Duration::from_millis(50));
-                            };
-
-                            if !approved {
-                                let err_frame = WireFrame::new(
-                                    MessageKind::Error,
-                                    1,
-                                    vec![FailureCode::Rejected as u8],
-                                );
-                                let _ = stream.send_frame(&err_frame);
-                                if let Ok(mut s) = state_arc.lock() {
-                                    *s = SessionState::Failed(FailureCode::Rejected);
-                                }
-                                continue;
-                            }
-
-                            // Send response with our public key
-                            let pair_resp = WireFrame::new(MessageKind::Pair, 1, local_pk.to_vec());
-                            if stream.send_frame(&pair_resp).is_err() {
-                                continue;
-                            }
-
-                            let _ = session.confirm_sas_match();
-                            if let Ok(mut s) = state_arc.lock() {
-                                *s = SessionState::Ready;
-                            }
-
-                            // 2. File Reception
-                            let mut rx_session = ReceiverSession::new(&download_dir);
-
-                            // Receive manifest
-                            if let Ok(MessageKind::Manifest) = rx_session.receive_frame(&mut stream)
-                            {
-                                if let Ok(mut s) = state_arc.lock() {
-                                    *s = SessionState::Transferring;
-                                }
-
-                                let total_bytes =
-                                    rx_session.manifest.as_ref().map_or(0, |m| m.total_bytes);
-                                let total_files = rx_session
-                                    .manifest
-                                    .as_ref()
-                                    .map_or(0, |m| u32::try_from(m.files.len()).unwrap_or(0));
-
-                                let start_inst = Instant::now();
-                                let mut transferred_bytes = 0_u64;
-
-                                loop {
-                                    if is_cancelled.load(Ordering::SeqCst) {
-                                        break;
-                                    }
-                                    while is_paused.load(Ordering::SeqCst) {
-                                        thread::sleep(Duration::from_millis(100));
-                                    }
-
-                                    match rx_session.receive_frame(&mut stream) {
-                                        Ok(MessageKind::Transfer) => {
-                                            transferred_bytes = transferred_bytes.saturating_add(
-                                                rx_session
-                                                    .manifest
-                                                    .as_ref()
-                                                    .map_or(1024 * 1024, |m| m.chunk_size),
-                                            );
-                                            let elapsed = start_inst.elapsed().as_secs_f64();
-                                            let speed = if elapsed > 0.0 {
-                                                (transferred_bytes as f64 / (1024.0 * 1024.0))
-                                                    / elapsed
-                                            } else {
-                                                0.0
-                                            };
-
-                                            if let Ok(mut snap) = snapshot_arc.lock() {
-                                                snap.state = SessionState::Transferring;
-                                                snap.bytes_transferred =
-                                                    transferred_bytes.min(total_bytes);
-                                                snap.total_bytes = total_bytes;
-                                                snap.total_files = total_files;
-                                                snap.speed_mbps = speed;
-                                            }
-
-                                            // Check if all files completed
-                                            let all_done = rx_session.file_bitmaps.iter().all(
-                                                fastdrop_storage::ChunkBitmap::is_fully_completed,
-                                            );
-                                            if all_done {
-                                                let _ = stream.send_frame(&WireFrame::new(
-                                                    MessageKind::Complete,
-                                                    999,
-                                                    Vec::new(),
-                                                ));
-                                                if let Ok(mut s) = state_arc.lock() {
-                                                    *s = SessionState::Completed;
-                                                }
-                                                if let Ok(mut snap) = snapshot_arc.lock() {
-                                                    snap.state = SessionState::Completed;
-                                                    snap.bytes_transferred = total_bytes;
-                                                }
-                                                break;
-                                            }
-                                        }
-                                        Ok(_) => {}
-                                        Err(_) => break,
-                                    }
-                                }
-                            }
+                            s.error_message.clone_from(&error);
                         }
+                        if state.is_terminal() {
+                            let (total, xfer, files) = snap_arc.lock().map_or((0, 0, 1), |s| {
+                                (s.total_bytes, s.bytes_transferred, s.total_files.max(1))
+                            });
+                            let _ = db_arc.upsert_transfer_history(
+                                &transfer_id,
+                                if is_sender { "sent" } else { "received" },
+                                "peer",
+                                &peer_name,
+                                state,
+                                total,
+                                xfer,
+                                files,
+                                &peer_name,
+                                error.as_deref(),
+                            );
+                        }
+                    }
+                    TransferEvent::IncomingOffer {
+                        transfer_id,
+                        sender_device_id,
+                        sender_alias,
+                        total_bytes,
+                        file_count,
+                        files,
+                        ..
+                    } => {
+                        let first_name = files
+                            .first()
+                            .map_or_else(String::new, |f| f.relative_path.clone());
+                        if let Ok(mut s) = snap_arc.lock() {
+                            s.transfer_id = Some(transfer_id.clone());
+                            s.is_sender = false;
+                            s.state = TransferState::AwaitingAcceptance;
+                            s.total_bytes = total_bytes;
+                            s.bytes_transferred = 0;
+                            s.total_files = u32::try_from(file_count).unwrap_or(0);
+                            s.current_file.clone_from(&first_name);
+                            s.remote_peer_name = Some(sender_alias.clone());
+                            s.error_message = None;
+                        }
+                        let _ = db_arc.upsert_transfer_history(
+                            &transfer_id,
+                            "received",
+                            &sender_device_id,
+                            &sender_alias,
+                            TransferState::AwaitingAcceptance,
+                            total_bytes,
+                            0,
+                            u32::try_from(file_count).unwrap_or(0),
+                            &first_name,
+                            None,
+                        );
+                    }
+                    TransferEvent::Progress {
+                        transfer_id,
+                        is_sender,
+                        current_file,
+                        file_index,
+                        total_files,
+                        bytes_transferred,
+                        total_bytes,
+                        speed_bytes_per_sec,
+                        eta_seconds,
+                    } => {
+                        if let Ok(mut s) = snap_arc.lock() {
+                            s.transfer_id = Some(transfer_id);
+                            s.is_sender = is_sender;
+                            s.state = TransferState::Transferring;
+                            s.current_file = current_file;
+                            s.file_index = u32::try_from(file_index).unwrap_or(0);
+                            s.total_files = u32::try_from(total_files).unwrap_or(0);
+                            s.bytes_transferred = bytes_transferred;
+                            s.total_bytes = total_bytes;
+                            s.speed_mbps = speed_bytes_per_sec / (1024.0 * 1024.0);
+                            s.eta_seconds = eta_seconds;
+                        }
+                    }
+                    TransferEvent::FileCompleted {
+                        relative_path,
+                        size_bytes,
+                        ..
+                    } => {
+                        metrics.log_event(
+                            LogLevel::Info,
+                            "TRANSFER",
+                            format!("Verified file {relative_path} ({size_bytes} bytes)"),
+                        );
                     }
                 }
             }
         });
+    }
 
-        if let Ok(mut h) = self.receiver_handle.lock() {
-            *h = Some(handle);
+    fn sync_trusted_peers_to_server(&self) {
+        if let Ok(list) = self.db.list_trusted_devices() {
+            let map: HashMap<String, String> = list
+                .into_iter()
+                .map(|d| (d.device_id, d.fingerprint))
+                .collect();
+            let server = Arc::clone(&self.server);
+            self.rt_handle.spawn(async move {
+                server.set_trusted_peers(map).await;
+            });
+        }
+    }
+
+    #[must_use]
+    pub fn subscribe_events(&self) -> broadcast::Receiver<TransferEvent> {
+        self.events_tx.subscribe()
+    }
+
+    #[must_use]
+    pub fn subscribe_peers(&self) -> broadcast::Receiver<Vec<PeerInfo>> {
+        self.discovery.subscribe_peers()
+    }
+
+    /// Start both the HTTPS transfer server and UDP multicast/broadcast discovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string if transfer server fails to bind.
+    pub fn start_services(&self) -> Result<(), String> {
+        let server = Arc::clone(&self.server);
+        let bound = self
+            .rt_handle
+            .block_on(async move { server.start().await })?;
+        self.metrics.log_event(
+            LogLevel::Info,
+            "SERVER",
+            format!("HTTPS transfer server listening on {bound}"),
+        );
+
+        let _guard = self.rt_handle.enter();
+        if let Err(e) = self.discovery.start() {
+            self.metrics.log_event(
+                LogLevel::Warn,
+                "DISCOVERY",
+                format!("Discovery warning: {e}"),
+            );
+        } else {
+            self.metrics
+                .log_event(LogLevel::Info, "DISCOVERY", "UDP discovery active");
         }
 
+        let settings = self.settings();
+        if settings.browser_gateway_enabled {
+            let gw_port = settings.transfer_port.saturating_add(2);
+            let gw = Arc::clone(&self.gateway);
+            self.rt_handle.spawn(async move {
+                let _ = gw.start(gw_port).await;
+            });
+        }
         Ok(())
     }
 
-    /// Stop receiver listener and cancel pending loops.
-    pub fn stop_receiver(&self) {
-        self.receiver_running.store(false, Ordering::SeqCst);
-        self.stop_discovery();
-        if let Ok(mut h) = self.receiver_handle.lock() {
-            *h = None;
-        }
+    pub fn stop_services(&self) {
+        self.discovery.stop();
+        self.server.stop();
+        self.gateway.stop();
     }
 
-    /// User approves incoming pairing request.
-    pub fn accept_pair(&self) {
-        if let Ok(mut p) = self.pending_pair_response.lock() {
-            *p = Some(true);
-        }
-    }
-
-    /// User rejects incoming pairing request.
-    pub fn reject_pair(&self) {
-        if let Ok(mut p) = self.pending_pair_response.lock() {
-            *p = Some(false);
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // SENDER FILE TRANSFER
-    // ------------------------------------------------------------------------
-
-    /// Connect to remote target peer and stream selected files over TCP.
+    /// Start background UDP discovery.
     ///
     /// # Errors
     ///
-    /// Returns error string on connection timeout, rejection, or IO failure.
+    /// Returns error string if UDP discovery socket fails to bind.
+    pub fn start_discovery(&self) -> Result<(), String> {
+        let _guard = self.rt_handle.enter();
+        self.discovery.start()
+    }
+
+    pub fn refresh_discovery(&self) {
+        self.discovery.trigger_announce();
+    }
+
+    pub fn stop_discovery(&self) {
+        self.discovery.stop();
+    }
+
+    #[must_use]
+    pub fn active_peers(&self) -> Vec<PeerInfo> {
+        self.discovery
+            .registry()
+            .active_peers(Duration::from_secs(DEFAULT_PEER_TTL_SECONDS))
+    }
+
+    /// Probe a peer manually by IP and port over HTTPS `/v1/device/info` and register it.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string if IP parsing, TLS handshake, or probe fails.
+    pub fn probe_and_add_peer(&self, ip_or_addr: &str) -> Result<PeerInfo, String> {
+        let port = self
+            .settings
+            .lock()
+            .map_or(DEFAULT_TRANSFER_PORT, |s| s.transfer_port);
+        let socket_addr: SocketAddr = if let Ok(sa) = ip_or_addr.parse::<SocketAddr>() {
+            sa
+        } else if let Ok(ip) = ip_or_addr.parse::<IpAddr>() {
+            SocketAddr::new(ip, port)
+        } else {
+            return Err(format!("Invalid IP address or endpoint: '{ip_or_addr}'"));
+        };
+
+        let info: DeviceInfoDto = self
+            .rt_handle
+            .block_on(async move { probe_peer_device(socket_addr).await })?;
+
+        let peer = PeerInfo::new(
+            info.device_id,
+            info.alias,
+            info.platform,
+            info.port,
+            info.fingerprint,
+            socket_addr.ip().to_string(),
+        );
+        self.discovery.registry().insert_manual_peer(peer.clone());
+        Ok(peer)
+    }
+
+    /// Accept a pending incoming transfer offer.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string if offer is not found or cannot transition.
+    pub fn accept_offer(&self, transfer_id: &str) -> Result<(), String> {
+        let server = Arc::clone(&self.server);
+        let tid = transfer_id.to_string();
+        self.rt_handle
+            .block_on(async move { server.accept_offer(&tid).await })
+    }
+
+    /// Reject a pending incoming transfer offer.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string if offer is not found.
+    pub fn reject_offer(&self, transfer_id: &str) -> Result<(), String> {
+        let server = Arc::clone(&self.server);
+        let tid = transfer_id.to_string();
+        self.rt_handle
+            .block_on(async move { server.reject_offer(&tid).await })
+    }
+
+    /// Send local disk files to a target peer over pinned HTTPS.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on file read, TLS verification, rejection, or transfer failure.
     pub fn send_files<P: AsRef<Path>>(
         &self,
         peer_addr: SocketAddr,
+        expected_fingerprint: Option<&str>,
+        peer_name: Option<&str>,
         files: &[(String, P)],
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
+        if files.is_empty() {
+            return Err(String::from("No files selected to send"));
+        }
+
         self.is_cancelled.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
 
-        if let Ok(mut s) = self.state.lock() {
-            *s = SessionState::Pairing;
-        }
+        // If caller didn't pass fingerprint (e.g. CLI manual IP), probe first
+        let (fingerprint, resolved_name) = if let Some(fp) = expected_fingerprint {
+            (
+                fp.to_string(),
+                peer_name.unwrap_or("Target Peer").to_string(),
+            )
+        } else {
+            let info = self
+                .rt_handle
+                .block_on(async move { probe_peer_device(peer_addr).await })?;
+            (info.fingerprint, info.alias)
+        };
 
-        let mut stream = TcpTransportStream::connect(peer_addr)
-            .map_err(|e| format!("Failed to connect to peer at {peer_addr}: {e:?}"))?;
+        let transfer_id = format!("tx_{}", uuid::Uuid::new_v4().simple());
+        let specs: Vec<OutboundFileSpec> = self.rt_handle.block_on(async {
+            let mut out = Vec::with_capacity(files.len());
+            for (idx, (rel_path, disk_path)) in files.iter().enumerate() {
+                let p = disk_path.as_ref().to_path_buf();
+                let (size_bytes, sha256) = hash_outbound_file(&p)
+                    .await
+                    .map_err(|e| format!("Failed reading {}: {e}", p.display()))?;
+                out.push(OutboundFileSpec {
+                    file_id: format!("f_{idx}"),
+                    relative_path: rel_path.clone(),
+                    disk_path: p,
+                    size_bytes,
+                    sha256,
+                    mime_type: String::from("application/octet-stream"),
+                });
+            }
+            Ok::<_, String>(out)
+        })?;
 
-        // 1. Handshake & Pairing
-        let mut session = SessionController::new(
-            String::from("tx-sess"),
-            peer_addr.to_string(),
-            &self.seed,
-            true,
+        let total_bytes: u64 = specs.iter().map(|s| s.size_bytes).sum();
+        let file_count = u32::try_from(specs.len()).unwrap_or(0);
+        let summary_name = if specs.len() == 1 {
+            specs[0].relative_path.clone()
+        } else {
+            format!("{} files", specs.len())
+        };
+
+        let _ = self.db.upsert_transfer_history(
+            &transfer_id,
+            "sent",
+            &peer_addr.to_string(),
+            &resolved_name,
+            TransferState::Connecting,
+            total_bytes,
+            0,
+            file_count,
+            &summary_name,
+            None,
         );
 
-        let local_pk = session
-            .initiate_pairing()
-            .map_err(|e| format!("Initiate pairing failed: {e:?}"))?;
+        let settings_snap = self.settings();
+        let client_id = TransferClientIdentity {
+            device_id: self.device_id.clone(),
+            alias: settings_snap.alias,
+            platform: DeviceType::current_os(),
+            fingerprint: self.identity.fingerprint.clone(),
+        };
 
-        let pair_req = WireFrame::new(MessageKind::Pair, 1, local_pk.to_vec());
-        stream
-            .send_frame(&pair_req)
-            .map_err(|e| format!("Send pair req failed: {e:?}"))?;
+        let pause_flag = Arc::clone(&self.is_paused);
+        let cancel_flag = Arc::clone(&self.is_cancelled);
+        let events_tx = self.events_tx.clone();
+        let tid_clone = transfer_id.clone();
 
-        let resp_frame = stream
-            .recv_frame()
-            .map_err(|e| format!("Receive pair resp failed: {e:?}"))?;
+        let res = self.rt_handle.block_on(async move {
+            send_files_to_peer(
+                tid_clone,
+                peer_addr,
+                fingerprint,
+                resolved_name,
+                client_id,
+                specs,
+                pause_flag,
+                cancel_flag,
+                events_tx,
+            )
+            .await
+        });
 
-        if resp_frame.kind == MessageKind::Error {
-            if let Ok(mut s) = self.state.lock() {
-                *s = SessionState::Failed(FailureCode::Rejected);
-            }
-            return Err(String::from(
-                "Pairing request was rejected by remote device",
-            ));
-        }
-
-        if resp_frame.kind != MessageKind::Pair || resp_frame.payload.len() < 32 {
-            return Err(String::from("Invalid pairing response from remote device"));
-        }
-
-        let mut remote_pk = [0_u8; 32];
-        remote_pk.copy_from_slice(&resp_frame.payload[0..32]);
-
-        let sas_code = session
-            .receive_remote_public_key(remote_pk)
-            .map_err(|e| format!("Process remote PK failed: {e:?}"))?;
-
-        session
-            .confirm_sas_match()
-            .map_err(|e| format!("Confirm SAS failed: {e:?}"))?;
-
-        if let Ok(mut s) = self.state.lock() {
-            *s = SessionState::Ready;
-        }
-        if let Ok(mut snap) = self.snapshot.lock() {
-            snap.state = SessionState::Ready;
-            snap.sas_code = Some(sas_code);
-            snap.remote_peer_name = Some(peer_addr.to_string());
-        }
-
-        // 2. Transfer Manifest & Chunks
-        let mut sender = SenderSession::new(
-            String::from("tx-batch"),
-            String::from("root"),
-            self.config.chunk_size,
-        );
-
-        for (rel_path, disk_path) in files {
-            sender
-                .add_file_path(rel_path, disk_path)
-                .map_err(|e| format!("Failed to stage file {rel_path}: {e:?}"))?;
-        }
-
-        sender
-            .send_manifest(&mut stream)
-            .map_err(|e| format!("Send manifest failed: {e:?}"))?;
-
-        if let Ok(mut s) = self.state.lock() {
-            *s = SessionState::Transferring;
-        }
-
-        let total_bytes = sender.manifest.total_bytes;
-        let total_files = u32::try_from(sender.manifest.files.len()).unwrap_or(0);
-        if let Ok(mut snap) = self.snapshot.lock() {
-            snap.state = SessionState::Transferring;
-            snap.total_bytes = total_bytes;
-            snap.total_files = total_files;
-        }
-
-        sender
-            .send_all_chunks(&mut stream)
-            .map_err(|e| format!("Stream chunks failed: {e:?}"))?;
-
-        // Wait for completion ack
-        let complete_frame = stream
-            .recv_frame()
-            .map_err(|e| format!("Recv complete failed: {e:?}"))?;
-        if complete_frame.kind == MessageKind::Complete {
-            if let Ok(mut s) = self.state.lock() {
-                *s = SessionState::Completed;
-            }
-            if let Ok(mut snap) = self.snapshot.lock() {
-                snap.state = SessionState::Completed;
-                snap.bytes_transferred = total_bytes;
+        match res {
+            Ok(()) => Ok(transfer_id),
+            Err(e) => {
+                let _ = self.db.upsert_transfer_history(
+                    &transfer_id,
+                    "sent",
+                    &peer_addr.to_string(),
+                    peer_name.unwrap_or("Target Peer"),
+                    TransferState::Failed,
+                    total_bytes,
+                    0,
+                    file_count,
+                    &summary_name,
+                    Some(&e),
+                );
+                Err(e)
             }
         }
-
-        Ok(())
     }
-
-    // ------------------------------------------------------------------------
-    // CONTROLS
-    // ------------------------------------------------------------------------
 
     pub fn pause_transfer(&self) {
         self.is_paused.store(true, Ordering::SeqCst);
-        if let Ok(mut s) = self.state.lock() {
-            if *s == SessionState::Transferring {
-                *s = SessionState::Paused;
+        if let Ok(mut s) = self.snapshot.lock() {
+            if s.state == TransferState::Transferring {
+                s.state = TransferState::Paused;
             }
         }
     }
 
     pub fn resume_transfer(&self) {
         self.is_paused.store(false, Ordering::SeqCst);
-        if let Ok(mut s) = self.state.lock() {
-            if *s == SessionState::Paused {
-                *s = SessionState::Transferring;
+        if let Ok(mut s) = self.snapshot.lock() {
+            if s.state == TransferState::Paused {
+                s.state = TransferState::Transferring;
             }
         }
     }
 
-    pub fn cancel_transfer(&self) {
+    pub fn cancel_transfer(&self, transfer_id: Option<&str>) {
         self.is_cancelled.store(true, Ordering::SeqCst);
-        if let Ok(mut s) = self.state.lock() {
-            *s = SessionState::Failed(FailureCode::Cancelled);
+        if let Some(tid) = transfer_id {
+            let server = Arc::clone(&self.server);
+            let tid_s = tid.to_string();
+            self.rt_handle.spawn(async move {
+                server.cancel_incoming(&tid_s).await;
+            });
+        }
+        if let Ok(mut s) = self.snapshot.lock() {
+            s.state = TransferState::Cancelled;
+            s.error_message = Some(String::from("Cancelled"));
+        }
+    }
+
+    #[must_use]
+    pub fn progress_snapshot(&self) -> TransferProgressSnapshot {
+        self.snapshot
+            .lock()
+            .map_or_else(|_| TransferProgressSnapshot::default(), |g| g.clone())
+    }
+
+    #[must_use]
+    pub fn local_device_summary(&self) -> LocalDeviceSummary {
+        let settings = self.settings();
+        let ifaces = detect_active_interfaces();
+        let primary = ifaces
+            .iter()
+            .find(|i| !i.is_virtual)
+            .or_else(|| ifaces.first());
+        LocalDeviceSummary {
+            device_id: self.device_id.clone(),
+            alias: settings.alias,
+            platform: DeviceType::current_os(),
+            fingerprint: self.identity.fingerprint.clone(),
+            transfer_port: settings.transfer_port,
+            discovery_port: settings.discovery_port,
+            download_dir: settings.download_dir,
+            primary_ip: primary.map(|i| i.ip.clone()),
+            is_hotspot: primary.is_some_and(|i| i.is_hotspot),
+            hotspot_type: primary.and_then(|i| i.hotspot_type.clone()),
+        }
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> AppSettingsRecord {
+        self.settings.lock().map_or_else(
+            |_| AppSettingsRecord {
+                alias: String::from("FastDrop Device"),
+                download_dir: String::new(),
+                theme: String::from("system"),
+                transfer_port: DEFAULT_TRANSFER_PORT,
+                discovery_port: DEFAULT_DISCOVERY_PORT,
+                requires_approval: true,
+                duplicate_policy: DuplicatePolicy::KeepBoth,
+                browser_gateway_enabled: false,
+            },
+            |g| g.clone(),
+        )
+    }
+
+    /// Update and persist settings in SQLite and live services.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite write error.
+    pub fn update_settings(&self, new_settings: AppSettingsRecord) -> Result<(), String> {
+        self.db.save_settings(&new_settings)?;
+        if let Ok(mut g) = self.settings.lock() {
+            *g = new_settings.clone();
+        }
+        self.discovery.update_alias(new_settings.alias.clone());
+        let server = Arc::clone(&self.server);
+        let gateway = Arc::clone(&self.gateway);
+        let dl = PathBuf::from(&new_settings.download_dir);
+        let dl_gw = dl.clone();
+        let gw_alias = new_settings.alias.clone();
+        let gw_policy = new_settings.duplicate_policy;
+        let gw_enabled = new_settings.browser_gateway_enabled;
+        let gw_port = new_settings.transfer_port.saturating_add(2);
+        self.rt_handle.spawn(async move {
+            server
+                .update_config(
+                    Some(new_settings.alias),
+                    Some(dl),
+                    Some(new_settings.requires_approval),
+                    Some(new_settings.duplicate_policy),
+                )
+                .await;
+            gateway.update_config(gw_alias, dl_gw, gw_policy).await;
+            if gw_enabled {
+                let _ = gateway.start(gw_port).await;
+            } else {
+                gateway.stop();
+            }
+        });
+        Ok(())
+    }
+
+    /// Stage files currently queued in the desktop UI so authorized browser peers can download them.
+    pub fn set_gateway_shared_files(&self, files: Vec<GatewaySharedFile>) {
+        let gw = Arc::clone(&self.gateway);
+        self.rt_handle.spawn(async move {
+            gw.set_shared_files(files).await;
+        });
+    }
+
+    /// Return current status, URL, and one-time access token for the optional Browser Gateway.
+    #[must_use]
+    pub fn gateway_status(&self) -> BrowserGatewayStatus {
+        let settings = self.settings();
+        let bound = self.gateway.bound_addr();
+        let gw = Arc::clone(&self.gateway);
+        let token = self.rt_handle.block_on(async move { gw.token().await });
+        let port = bound.map_or_else(|| settings.transfer_port.saturating_add(2), |a| a.port());
+        let primary_ip = self
+            .active_interfaces()
+            .into_iter()
+            .find(|i| !i.is_virtual)
+            .map(|i| i.ip);
+        let url = if bound.is_some() {
+            primary_ip.map(|ip| format!("http://{ip}:{port}/?token={token}"))
+        } else {
+            None
+        };
+        BrowserGatewayStatus {
+            enabled: settings.browser_gateway_enabled,
+            running: bound.is_some(),
+            port,
+            token,
+            url,
+            last_error: self.gateway.last_error(),
+        }
+    }
+
+    /// Trust a peer fingerprint in SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn trust_device(
+        &self,
+        device_id: String,
+        alias: String,
+        platform: DeviceType,
+        fingerprint: String,
+    ) -> Result<(), String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        self.db.upsert_trusted_device(&TrustedDeviceRecord {
+            device_id,
+            alias,
+            platform,
+            fingerprint,
+            trusted_at_epoch_ms: now,
+        })?;
+        self.sync_trusted_peers_to_server();
+        Ok(())
+    }
+
+    /// Revoke trust for a peer device.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn revoke_trusted_device(&self, device_id: &str) -> Result<(), String> {
+        self.db.remove_trusted_device(device_id)?;
+        self.sync_trusted_peers_to_server();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn list_trusted_devices(&self) -> Vec<TrustedDeviceRecord> {
+        self.db.list_trusted_devices().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn list_transfer_history(&self) -> Vec<TransferHistoryRecord> {
+        self.db.list_transfer_history(200).unwrap_or_default()
+    }
+
+    /// Clear local transfer history.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn clear_transfer_history(&self) -> Result<(), String> {
+        self.db.clear_transfer_history()
+    }
+
+    /// Build real-time network, storage, and service diagnostics report.
+    #[must_use]
+    pub fn diagnostics_report(&self) -> NetworkDiagnosticsReport {
+        let settings = self.settings();
+        let disc = self.discovery.diagnostics();
+        let server_addr = self.server.bound_addr();
+        let server_err = self.server.last_error();
+
+        let primary_ip = disc
+            .active_interfaces
+            .iter()
+            .find(|i| !i.is_virtual)
+            .or_else(|| disc.active_interfaces.first())
+            .map(|i| i.ip.clone());
+
+        let dl_path = PathBuf::from(&settings.download_dir);
+        let (avail_space, storage_error) = match available_space_bytes(&dl_path) {
+            Ok(bytes) => (Some(bytes), None),
+            Err(e) => (None, Some(format!("Storage check failed: {e:?}"))),
+        };
+
+        let mut hints = Vec::new();
+        if disc.active_interfaces.is_empty() {
+            hints.push(String::from(
+                "No active local network detected. Connect both devices to the same Wi-Fi router or enable a Mobile Hotspot.",
+            ));
+        }
+        if server_addr.is_none() {
+            hints.push(format!(
+                "Transfer server is not listening on port {}. Another app may be using this port.",
+                settings.transfer_port
+            ));
+        }
+        if disc.last_error.is_some() || !disc.running {
+            hints.push(format!(
+                "UDP discovery on port {} reported an issue. Use Manual IP connection if router client isolation or firewall blocks multicast/broadcast.",
+                settings.discovery_port
+            ));
+        }
+        if disc
+            .active_interfaces
+            .iter()
+            .filter(|i| !i.is_virtual)
+            .count()
+            > 1
+        {
+            hints.push(String::from(
+                "Multiple physical network adapters active. Ensure the peer is on the same subnet.",
+            ));
+        }
+
+        NetworkDiagnosticsReport {
+            app_version: String::from(env!("CARGO_PKG_VERSION")),
+            protocol_version: String::from(PROTOCOL_VERSION),
+            device_id: self.device_id.clone(),
+            alias: settings.alias,
+            platform: DeviceType::current_os(),
+            fingerprint: self.identity.fingerprint.clone(),
+            transfer_server_running: server_addr.is_some(),
+            transfer_port: server_addr.map_or(settings.transfer_port, |a| a.port()),
+            transfer_server_error: server_err,
+            discovery: disc,
+            primary_ip,
+            download_dir: settings.download_dir,
+            available_storage_bytes: avail_space,
+            storage_error,
+            troubleshooting_hints: hints,
+            recent_logs: self.metrics.log_entries(),
+        }
+    }
+
+    #[must_use]
+    pub fn active_interfaces(&self) -> Vec<NetworkInterfaceInfo> {
+        detect_active_interfaces()
+    }
+}
+
+impl Drop for FastDropController {
+    fn drop(&mut self) {
+        self.stop_services();
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
         }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::expect_used)]
 mod tests {
-    use super::{ControllerConfig, DeviceType, FastDropController, SessionState};
+    use super::{ControllerConfig, FastDropController};
+    use fastdrop_protocol::{DeviceType, TransferState};
     use std::fs;
-    use std::thread;
-    use std::time::Duration;
+    use std::net::SocketAddr;
 
     #[test]
-    fn controller_discovery_lifecycle() {
-        let temp_dir = std::env::temp_dir().join("fastdrop_test_ctrl_disc");
-        let _ = fs::remove_dir_all(&temp_dir);
+    fn controller_starts_services_discovers_and_transfers_file() {
+        let temp_root = std::env::temp_dir().join("fastdrop_ctrl_v2_test");
+        let _ = fs::remove_dir_all(&temp_root);
+        let rx_data = temp_root.join("rx_data");
+        let rx_dl = temp_root.join("rx_dl");
+        let tx_data = temp_root.join("tx_data");
+        let tx_src = temp_root.join("tx_src");
+        fs::create_dir_all(&tx_src).expect("tx src");
 
-        let config = ControllerConfig::new(
-            String::from("ctrl-node-1"),
-            String::from("Host Alpha"),
-            DeviceType::Desktop,
-            &temp_dir,
+        let src_file = tx_src.join("sample.txt");
+        fs::write(&src_file, b"Unified FastDrop 2.0 transfer bytes!").expect("write");
+
+        let mut rx_cfg =
+            ControllerConfig::new(&rx_data, &rx_dl, "RX Node".into(), DeviceType::Windows);
+        rx_cfg.transfer_port = 54417;
+        rx_cfg.discovery_port = 54418;
+        let rx_ctrl = FastDropController::new(rx_cfg).expect("rx ctrl");
+        rx_ctrl.start_services().expect("start rx");
+
+        let mut s = rx_ctrl.settings();
+        s.requires_approval = false;
+        rx_ctrl
+            .update_settings(s)
+            .expect("disable approval for test");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        let mut tx_cfg = ControllerConfig::new(
+            &tx_data,
+            temp_root.join("tx_dl"),
+            "TX Node".into(),
+            DeviceType::Windows,
         );
-        let ctrl = FastDropController::new(config, [33_u8; 32]);
+        tx_cfg.transfer_port = 54419;
+        tx_cfg.discovery_port = 54420;
+        let tx_ctrl = FastDropController::new(tx_cfg).expect("tx ctrl");
 
-        assert_eq!(SessionState::Idle, ctrl.current_state());
-        ctrl.start_discovery();
-        assert_eq!(SessionState::Discovering, ctrl.current_state());
-
-        let peers = ctrl.active_peers(Duration::from_secs(5));
-        assert!(peers.is_empty());
-
-        ctrl.stop_discovery();
-        assert_eq!(SessionState::Idle, ctrl.current_state());
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn controller_end_to_end_tcp_network_transfer() {
-        let temp_dir = std::env::temp_dir().join("fastdrop_test_ctrl_tcp");
-        let _ = fs::remove_dir_all(&temp_dir);
-        let rx_dir = temp_dir.join("receiver_downloads");
-        let tx_dir = temp_dir.join("sender_files");
-        fs::create_dir_all(&rx_dir).expect("create rx dir");
-        fs::create_dir_all(&tx_dir).expect("create tx dir");
-
-        // 1. Create real test file on disk for sender
-        let src_file = tx_dir.join("photo.jpg");
-        let test_bytes = vec![0x99_u8; 50_000]; // 50 KB file
-        fs::write(&src_file, &test_bytes).expect("write src file");
-
-        // 2. Setup Receiver Controller on TCP port 42490
-        let mut rx_config = ControllerConfig::new(
-            String::from("rx-device"),
-            String::from("Bob Receiver"),
-            DeviceType::Android,
-            &rx_dir,
-        );
-        rx_config.tcp_port = 42490;
-        let rx_ctrl = std::sync::Arc::new(FastDropController::new(rx_config, [44_u8; 32]));
-
-        rx_ctrl.start_receiver().expect("start receiver");
-
-        // Background thread to simulate user tapping Accept on pairing modal
-        let rx_ctrl_clone = std::sync::Arc::clone(&rx_ctrl);
-        let approver_thread = thread::spawn(move || {
-            for _ in 0..100 {
-                if rx_ctrl_clone.current_state() == SessionState::Authenticating {
-                    rx_ctrl_clone.accept_pair();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-        });
-
-        // 3. Setup Sender Controller
-        let tx_config = ControllerConfig::new(
-            String::from("tx-device"),
-            String::from("Alice Sender"),
-            DeviceType::Desktop,
-            &tx_dir,
-        );
-        let tx_ctrl = FastDropController::new(tx_config, [55_u8; 32]);
-
-        let target_addr = "127.0.0.1:42490".parse().expect("target addr");
-        let file_batch = vec![(String::from("gallery/photo.jpg"), src_file)];
-
-        // Sender executes full end-to-end TCP transfer
+        let target: SocketAddr = "127.0.0.1:54417".parse().expect("addr");
+        let batch = vec![(String::from("docs/sample.txt"), src_file)];
         tx_ctrl
-            .send_files(target_addr, &file_batch)
-            .expect("send files over TCP");
+            .send_files(target, None, None, &batch)
+            .expect("send files");
 
-        approver_thread.join().expect("approver join");
-
-        // Give receiver thread a moment to finalize file
-        thread::sleep(Duration::from_millis(100));
-
-        // 4. Verify Receiver State & Received File on Disk
-        let target_file = rx_dir.join("gallery/photo.jpg");
-        assert!(
-            target_file.exists(),
-            "Target file must exist at destination"
+        assert!(rx_dl.join("docs").join("sample.txt").exists());
+        assert_eq!(
+            b"Unified FastDrop 2.0 transfer bytes!".as_slice(),
+            fs::read(rx_dl.join("docs").join("sample.txt"))
+                .expect("readback")
+                .as_slice()
         );
+        assert_eq!(TransferState::Completed, tx_ctrl.progress_snapshot().state);
 
-        let received_bytes = fs::read(&target_file).expect("read received file");
-        assert_eq!(test_bytes, received_bytes);
+        let diag = rx_ctrl.diagnostics_report();
+        assert!(diag.transfer_server_running);
+        assert_eq!(54417, diag.transfer_port);
 
-        rx_ctrl.stop_receiver();
-        let _ = fs::remove_dir_all(&temp_dir);
+        rx_ctrl.stop_services();
+        tx_ctrl.stop_services();
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

@@ -1,231 +1,79 @@
-# FASTDROP Architecture
+# FastDrop 2.0 — Unified System Architecture
 
-## Architecture Status
+**Status:** Target Architecture (Phase 1 Migration)  
+**Primary Platforms:** Windows (Desktop), Android (Mobile)  
+**Prepared Future Targets:** Linux, macOS, iOS, Optional Browser Gateway
 
-> 📘 **Comprehensive Working Specification:** For the complete, implemented backend architecture including Rust crates, binary wire frame protocols, REST/SSE APIs, cryptographic SAS derivation, and data pipelines, see [BACKEND_ARCHITECTURE.md](file:///d:/NEW_PROJECT/docs/BACKEND_ARCHITECTURE.md).
+---
 
-This document outlines the high-level system layers, components, and responsibilities.
+## 1. Architectural Principles
 
-## Initial Architecture Decision
+1. **Single Authoritative Rust Engine**: All device identity, discovery, pairing, TLS security, file transfer, storage, history, and diagnostics live in one unified Rust core.
+2. **Zero Competing Backends**: The standalone Node.js `server.js` and duplicate `tiny_http` `embedded_server.rs` are being replaced by one `tokio` + `axum` + `reqwest` + `rustls` engine.
+3. **Thin, Decoupled UI**: The React + TypeScript frontend communicates with the native core exclusively through typed Tauri IPC commands and events (or an authenticated browser gateway route when sharing with a non-installed browser).
+4. **HTTPS over TCP as Primary Transport**: Inspired by LocalSend's proven cross-platform reliability, FastDrop 2.0 uses HTTPS (TLS 1.3 via `rustls`) over TCP as the primary transfer protocol, eliminating custom XOR ciphers and raw unencrypted TCP framing.
+5. **Local-Only Privacy**: Zero internet checks, zero cloud relays, zero external telemetry, and local SQLite persistence.
 
-Build FASTDROP around a Rust core that owns the transfer protocol, security state, chunking, integrity, resume, scheduling, and transport abstraction.
+---
 
-Native clients should stay thin:
-
-- Android: Kotlin UI and platform networking adapter.
-- Windows/Linux/macOS: Tauri or native Rust UI with Rust core.
-- iOS/macOS native path: Swift UI and Apple networking adapter where needed.
-- Browser fallback: local web client served by a native host.
-
-## System Layers
-
-```text
-Clients
-  |
-  +-- Android UI
-  +-- Desktop UI
-  +-- iOS/macOS UI
-  +-- Browser fallback UI
-          |
-          v
-Application Controller
-          |
-          v
-Session Manager
-  |       |       |
-  v       v       v
-Discovery Security Transfer Engine
-  |       |       |
-  v       v       v
-Transport Crypto  Storage
-          |
-          v
-Observability and Diagnostics
-```
-
-## Core Components
-
-### Application Controller
-
-Coordinates user actions with the core:
-
-- Start send flow.
-- Start receive flow.
-- Select files or folders.
-- Approve or reject receivers.
-- Pause, resume, or cancel transfers.
-- Surface status to UI.
-
-### Discovery Manager
-
-Finds nearby devices through available discovery providers:
-
-- mDNS.
-- Manual IP.
-- QR bootstrap.
-- Android Wi-Fi Direct discovery.
-- Android Wi-Fi Aware discovery.
-- Apple Multipeer Connectivity discovery.
-- Platform hotspot-assisted discovery.
-
-Discovery output is not trusted. It only produces candidate peers.
-
-### Session Manager
-
-Owns transfer session state:
-
-- Session creation.
-- Pairing.
-- Authentication.
-- Capability negotiation.
-- Receiver enrollment.
-- Transfer lifecycle.
-- Expiration.
-- Reconnection.
-
-### Security Manager
-
-Owns:
-
-- Ephemeral key exchange.
-- Session key derivation.
-- Verification code generation.
-- Encrypted channel setup.
-- Replay protection.
-- Secure failure handling.
-
-### Transfer Engine
-
-Owns:
-
-- Manifest generation.
-- Chunk planning.
-- Chunk queueing.
-- Stream management.
-- Sender-side reads.
-- Receiver-side writes.
-- Retry policy.
-- Resume reconciliation.
-
-### Scheduler
-
-Allocates work across:
-
-- Chunks.
-- Streams.
-- Receivers.
-- Network transports.
-
-The scheduler must favor measured throughput and fairness over static assumptions.
-
-### Integrity Engine
-
-Owns:
-
-- Per-chunk hashing.
-- Whole-file hashing.
-- Manifest validation.
-- Final verification.
-- Corruption reporting.
-
-### Storage Engine
-
-Owns:
-
-- Streaming file reads.
-- Temporary receiver files.
-- Atomic finalization where possible.
-- Disk-space checks.
-- Path sanitization.
-- Resume-state persistence.
-
-### Transport Layer
-
-Provides a common interface over:
-
-- TCP.
-- QUIC, later.
-- Platform Wi-Fi Direct.
-- Platform peer networking.
-- Local web fallback.
-
-All transports must carry authenticated encrypted FASTDROP sessions unless the transport itself is only discovery/bootstrap.
-
-### Observability
-
-Collects local diagnostics:
-
-- Transfer ID.
-- Protocol version.
-- Transport type.
-- Connection status.
-- Throughput.
-- Chunk retry count.
-- Receiver status.
-- CPU/RAM/storage metrics where available.
-- Error codes.
-
-Observability must not log keys, secrets, file contents, or sensitive personal data.
-
-## Initial Rust Workspace Shape
-
-Target scaffold:
+## 2. High-Level Layered Diagram
 
 ```text
-core/
-  fastdrop-core/
-  fastdrop-protocol/
-  fastdrop-crypto/
-  fastdrop-transfer/
-  fastdrop-storage/
-  fastdrop-discovery/
-  fastdrop-session/
-  fastdrop-scheduler/
-  fastdrop-observability/
-
-transports/
-  fastdrop-transport-tcp/
-  fastdrop-transport-quic/
-  fastdrop-transport-http-fallback/
-  fastdrop-transport-wifi-direct/
-  fastdrop-transport-wifi-aware/
-
-clients/
-  android/
-  desktop/
-  ios/
-
-web-client/
-tests/
-benchmarks/
-docs/
-scripts/
++-------------------------------------------------------------------+
+|                     React + TypeScript UI                         |
+|   Send | Receive | History | Settings | Diagnostics | Themes      |
++-------------------------------------------------------------------+
+                                 |
+                    Tauri v2 IPC Commands & Events
+                                 |
++-------------------------------------------------------------------+
+|                    FastDrop Unified Rust Core                     |
+|  +---------------+  +---------------+  +-----------------------+  |
+|  |   Discovery   |  |   Security    |  |   Transfer Engine     |  |
+|  | (UDP Mcast +  |  | (Rustls TLS + |  | (Axum Server +        |  |
+|  |  Broadcast)   |  |  SAS / Pin)   |  |  Reqwest Client +     |  |
+|  +---------------+  +---------------+  |  State Machine)       |  +
+|  +---------------+  +---------------+  +-----------------------+  |
+|  |  SQLite Store |  |  Diagnostics  |  |  Sanitized Storage    |  |
+|  |  (Metadata)   |  |  (Interfaces) |  |  (.part + SHA-256)    |  |
+|  +---------------+  +---------------+  +-----------------------+  |
++-------------------------------------------------------------------+
+                                 |
+                   Platform Adapters (Windows / Android)
+            (File Pickers, SAF/Content URI, Foreground Service)
 ```
 
-The exact crate split can be simplified during scaffold creation if it makes early testing easier.
+---
 
-## Dependency Principles
+## 3. Crate Responsibilities
 
-- Use audited, maintained libraries.
-- Avoid implementing cryptographic primitives manually.
-- Keep protocol types explicit and versioned.
-- Prefer deterministic serialization for signed/authenticated protocol metadata.
-- Avoid dependencies that require Internet access at runtime.
-- Keep platform-specific APIs behind adapters.
+| Crate / Module | Responsibility | Key Dependencies |
+| :--- | :--- | :--- |
+| `fastdrop-protocol` | Versioned `/v1/*` JSON schemas, UDP announcement DTOs, transfer state machine enums, error codes | `serde`, `serde_json` |
+| `fastdrop-crypto` / `security` | Persistent Ed25519/ECDSA TLS identity, self-signed X.509 cert + SHA-256 fingerprint, SAS verification, session tokens, rate/replay guards | `rustls`, `rcgen`, `sha2`, `rand` |
+| `fastdrop-discovery` / `network` | Multi-interface detection (`if-addrs` / `socket2`), UDP multicast (`224.0.0.167:53318`) + subnet broadcast fallback, deduplication, TTL pruning | `socket2`, `tokio` |
+| `fastdrop-storage` | Path traversal/reserved-name/symlink validation, `.part` partial files, disk space check, duplicate resolution, streaming SHA-256 | `tokio::fs`, `sha2` |
+| `fastdrop-transfer` | Centralized state machine, `axum` HTTPS receiver server, `reqwest` HTTPS sender client, bounded-memory chunk/file streaming, pause/resume/cancel | `axum`, `reqwest`, `tokio`, `bytes` |
+| `fastdrop-core` | Unified `FastDropEngine` / `FastDropController`, SQLite persistence (`rusqlite`), event broadcasting, network diagnostics | `rusqlite`, `tracing`, `tokio` |
+| `clients/desktop/src-tauri` | Tauri v2 desktop & Android runtime, IPC command surface, native dialogs, platform adapters | `tauri`, `fastdrop-core` |
+| `clients/fastdrop-cli` | Headless diagnostic, transfer, discovery, and benchmarking CLI | `fastdrop-core` |
 
-## First Implementation Milestone
+---
 
-The first buildable milestone should be:
+## 4. Platform Adapter Boundary
 
-- Rust workspace.
-- Protocol message types.
-- Manifest and chunk types.
-- File-path sanitization.
-- Local loopback TCP transfer.
-- Authenticated session handshake.
-- Encrypted chunk transfer.
-- Per-chunk integrity check.
-- Unit tests and loopback integration test.
+- **Windows**: `rfd` native file/folder pickers, Tauri drag-and-drop paths, `~/Downloads/FastDrop`, Windows Defender Firewall diagnostics/guidance.
+- **Android**: Kotlin `MainActivity` / Tauri Android plugin bridge for Storage Access Framework (`OpenDocument` / `OpenDocumentTree` content URIs -> streaming `ParcelFileDescriptor` / `InputStream`), `WifiManager.MulticastLock`, and `ForegroundService` (`dataSync`) for active background transfers.
+- **Linux / macOS / iOS**: Prepared behind trait/cfg boundaries; explicitly marked untested until verified on target OS hardware.
 
-No direct wireless feature should block this milestone.
+---
 
+## 5. SQLite Local Persistence Schema
+
+Stored in app data directory (separate from private identity key material):
+- `devices`: Local device metadata (`device_id`, `alias`, `platform`).
+- `trusted_devices`: Approved peers (`peer_id`, `alias`, `cert_fingerprint`, `trusted_at`).
+- `transfers`: Transfer session records (`transfer_id`, `direction`, `peer_id`, `peer_name`, `status`, `total_bytes`, `transferred_bytes`, `started_at`, `finished_at`, `error_message`).
+- `transfer_files`: Per-file records (`transfer_id`, `file_id`, `relative_path`, `size_bytes`, `sha256`, `status`, `saved_path`).
+- `resume_checkpoints`: Verified byte/chunk offsets for interrupted transfers (`transfer_id`, `file_id`, `source_fingerprint`, `bytes_verified`, `part_path`, `updated_at`).
+- `settings`: Key-value user preferences (`theme`, `download_dir`, `port`, `require_approval`, `chunk_size`).

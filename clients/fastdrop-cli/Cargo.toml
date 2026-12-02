@@ -11,7 +11,8 @@ fastdrop-discovery = { path = "../../core/fastdrop-discovery" }
 fastdrop-protocol = { path = "../../core/fastdrop-protocol" }
 fastdrop-storage = { path = "../../core/fastdrop-storage" }
 fastdrop-transfer = { path = "../../core/fastdrop-transfer" }
-fastdrop-transport-tcp = { path = "../../transports/fastdrop-transport-tcp" }
+tokio = { workspace = true }
+tracing = { workspace = true }
 
 [lints]
 workspace = true

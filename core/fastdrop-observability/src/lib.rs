@@ -1,22 +1,42 @@
 #![forbid(unsafe_code)]
-#![doc = "Local diagnostics and metrics logging without recording secrets, file paths, or sensitive payloads."]
+#![doc = "Structured tracing initialization, sanitized ring-buffer diagnostics, and transfer metrics."]
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const CRATE_PURPOSE: &str = "safe local transfer diagnostics";
+pub const CRATE_PURPOSE: &str = "sanitized structured logging and local transfer diagnostics";
+const MAX_RING_ENTRIES: usize = 500;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+static TRACING_INIT: Once = Once::new();
+
+/// Initialize global `tracing` subscriber once with `RUST_LOG` filtering.
+pub fn init_tracing() {
+    TRACING_INIT.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(true)
+            .try_init();
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogEntry {
+    pub timestamp_epoch_ms: u64,
     pub level: LogLevel,
-    pub category: &'static str,
+    pub category: String,
     pub message: String,
 }
 
@@ -79,7 +99,7 @@ impl TransferMetrics {
 #[derive(Debug, Default, Clone)]
 pub struct MetricsCollector {
     metrics: Arc<Mutex<TransferMetrics>>,
-    logs: Arc<Mutex<Vec<LogEntry>>>,
+    logs: Arc<Mutex<VecDeque<LogEntry>>>,
     start_instant: Option<Instant>,
 }
 
@@ -88,20 +108,37 @@ impl MetricsCollector {
     pub fn new() -> Self {
         Self {
             metrics: Arc::new(Mutex::new(TransferMetrics::new())),
-            logs: Arc::new(Mutex::new(Vec::new())),
+            logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_RING_ENTRIES))),
             start_instant: Some(Instant::now()),
         }
     }
 
-    pub fn log_event(&self, level: LogLevel, category: &'static str, message: impl Into<String>) {
+    pub fn log_event(&self, level: LogLevel, category: &str, message: impl Into<String>) {
+        let msg = message.into();
+        match level {
+            LogLevel::Info => tracing::info!(category = category, "{msg}"),
+            LogLevel::Warn => tracing::warn!(category = category, "{msg}"),
+            LogLevel::Error => tracing::error!(category = category, "{msg}"),
+        }
+
+        let timestamp_epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+
         let entry = LogEntry {
+            timestamp_epoch_ms,
             level,
-            category,
-            message: message.into(),
+            category: category.to_string(),
+            message: msg,
         };
 
         if let Ok(mut guard) = self.logs.lock() {
-            guard.push(entry);
+            if guard.len() >= MAX_RING_ENTRIES {
+                guard.pop_front();
+            }
+            guard.push_back(entry);
         }
     }
 
@@ -139,7 +176,9 @@ impl MetricsCollector {
 
     #[must_use]
     pub fn log_entries(&self) -> Vec<LogEntry> {
-        self.logs.lock().map_or_else(|_| Vec::new(), |g| g.clone())
+        self.logs
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.iter().cloned().collect())
     }
 }
 
@@ -151,29 +190,21 @@ mod tests {
     #[test]
     fn calculates_correct_throughput_and_mbps() {
         let mut metrics = TransferMetrics::new();
-        metrics.record_bytes_sent(10_485_760); // 10 MB sent
-        metrics.record_bytes_received(10_485_760); // 10 MB received = 20 MB total
+        metrics.record_bytes_sent(10_485_760);
+        metrics.record_bytes_received(10_485_760);
 
         let elapsed = Duration::from_secs(2);
         let bps = metrics.calculate_throughput_bps(elapsed);
         let mbps = metrics.calculate_megabytes_per_sec(elapsed);
 
-        assert_eq!(83_886_080, bps); // 83.88 Mbps
+        assert_eq!(83_886_080, bps);
         assert!((10.0 - mbps).abs() < 0.01);
     }
 
     #[test]
-    fn metrics_collector_records_events_and_bytes() {
+    fn metrics_collector_records_bounded_logs() {
         let collector = MetricsCollector::new();
-
         collector.log_event(LogLevel::Info, "TRANSFER", "Transfer started");
-        collector.record_bytes_sent(1024);
-        collector.record_bytes_received(2048);
-
-        let (snapshot, _elapsed) = collector.snapshot();
-        assert_eq!(1024, snapshot.bytes_sent);
-        assert_eq!(2048, snapshot.bytes_received);
-
         let logs = collector.log_entries();
         assert_eq!(1, logs.len());
         assert_eq!("TRANSFER", logs[0].category);

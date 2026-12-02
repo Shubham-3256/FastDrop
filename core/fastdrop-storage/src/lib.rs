@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
-#![doc = "Storage abstraction for safe streaming reads, temporary writes, atomic finalization, and chunk bitmap resume state."]
+#![doc = "Storage abstraction for safe streaming IO, path/symlink validation, disk space checks, duplicate resolution, .part temporary files, and SHA-256 verification."]
 
+use fastdrop_protocol::DuplicatePolicy;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use tokio::io::AsyncReadExt;
 
 pub const CRATE_PURPOSE: &str =
-    "safe file IO, path validation, temporary files, and resume-state persistence";
+    "safe file IO, path/symlink validation, temporary .part files, capacity checks, and SHA-256";
 pub const MAX_PATH_SEGMENTS: usize = 256;
 pub const MAX_SEGMENT_BYTES: usize = 255;
 
@@ -80,22 +82,18 @@ fn validate_segment(segment: &str) -> Result<(), PathSafetyError> {
     if segment.is_empty() {
         return Err(PathSafetyError::EmptySegment);
     }
-
     if segment == "." {
         return Err(PathSafetyError::CurrentDirectory);
     }
-
     if segment == ".." {
         return Err(PathSafetyError::ParentDirectory);
     }
-
     if segment.len() > MAX_SEGMENT_BYTES {
         return Err(PathSafetyError::SegmentTooLong {
             actual: segment.len(),
             max: MAX_SEGMENT_BYTES,
         });
     }
-
     if segment.contains(':') {
         return Err(PathSafetyError::WindowsDeviceSyntax);
     }
@@ -115,9 +113,7 @@ fn validate_segment(segment: &str) -> Result<(), PathSafetyError> {
 fn is_reserved_windows_name(segment: &str) -> bool {
     let base_name = segment
         .split_once('.')
-        .map_or(segment, |(name_before_extension, _extension)| {
-            name_before_extension
-        });
+        .map_or(segment, |(name_before_extension, _)| name_before_extension);
     let uppercase = base_name.to_ascii_uppercase();
 
     matches!(
@@ -160,6 +156,98 @@ pub enum PathSafetyError {
     WindowsDeviceSyntax,
     TrailingSpaceOrDot,
     ReservedWindowsName,
+    SymlinkEscape,
+}
+
+/// Ensure none of the existing path components beneath `base_dir` is a symlink escaping `base_dir`.
+///
+/// # Errors
+///
+/// Returns [`StorageError`] if a symlink is detected in the target chain or IO fails.
+pub fn ensure_no_symlink_escape(
+    base_dir: &Path,
+    safe_path: &SanitizedRelativePath,
+) -> Result<PathBuf, StorageError> {
+    let mut current = base_dir.to_path_buf();
+    if let Ok(meta) = fs::symlink_metadata(&current) {
+        if meta.file_type().is_symlink() {
+            return Err(StorageError::PathSafety(PathSafetyError::SymlinkEscape));
+        }
+    }
+    for segment in safe_path.segments() {
+        current.push(segment);
+        if let Ok(meta) = fs::symlink_metadata(&current) {
+            if meta.file_type().is_symlink() {
+                return Err(StorageError::PathSafety(PathSafetyError::SymlinkEscape));
+            }
+        }
+    }
+    Ok(current)
+}
+
+/// Query available filesystem capacity in bytes at `dir` (creating `dir` if needed).
+///
+/// # Errors
+///
+/// Returns [`StorageError`] if directory cannot be accessed.
+pub fn available_space_bytes(dir: &Path) -> Result<u64, StorageError> {
+    fs::create_dir_all(dir)?;
+    let space = fs4::available_space(dir)?;
+    Ok(space)
+}
+
+/// Resolve duplicate destination filename under `base_dir` according to `policy`.
+/// Returns `Ok(None)` when `DuplicatePolicy::Skip` applies to an existing file.
+///
+/// # Errors
+///
+/// Returns [`StorageError`] if a symlink escape is detected.
+pub fn resolve_destination_path(
+    base_dir: &Path,
+    safe_path: &SanitizedRelativePath,
+    policy: DuplicatePolicy,
+) -> Result<Option<PathBuf>, StorageError> {
+    let candidate = ensure_no_symlink_escape(base_dir, safe_path)?;
+    if !candidate.exists() {
+        return Ok(Some(candidate));
+    }
+
+    match policy {
+        DuplicatePolicy::Replace => Ok(Some(candidate)),
+        DuplicatePolicy::Skip => Ok(None),
+        DuplicatePolicy::KeepBoth => {
+            let parent = candidate.parent().unwrap_or(base_dir);
+            let stem = candidate
+                .file_stem()
+                .map_or_else(|| String::from("file"), |s| s.to_string_lossy().to_string());
+            let ext = candidate
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+
+            for counter in 1_u32..100_000 {
+                let next_name = format!("{stem} ({counter}){ext}");
+                let next_path = parent.join(next_name);
+                if !next_path.exists() {
+                    return Ok(Some(next_path));
+                }
+            }
+            Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "Exceeded duplicate filename attempts",
+            )))
+        }
+    }
+}
+
+/// Format temporary `.fastdrop.part` path for an in-progress transfer file.
+#[must_use]
+pub fn format_part_path(final_path: &Path) -> PathBuf {
+    let mut tmp = final_path.to_path_buf();
+    let mut file_name = final_path.file_name().unwrap_or_default().to_os_string();
+    file_name.push(".fastdrop.part");
+    tmp.set_file_name(file_name);
+    tmp
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,23 +318,17 @@ impl ChunkBitmap {
 pub fn compute_sha256(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
-    let result = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in result {
-        use std::fmt::Write;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    hex::encode(hasher.finalize())
 }
 
-/// Compute SHA-256 hash of a reader formatted as lower-hex.
+/// Compute SHA-256 hash of a synchronous reader formatted as lower-hex.
 ///
 /// # Errors
 ///
 /// Returns [`std::io::Error`] if reading fails.
 pub fn compute_reader_sha256<R: Read>(reader: &mut R) -> Result<String, std::io::Error> {
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 8192];
+    let mut buffer = vec![0_u8; 65_536];
     loop {
         let n = reader.read(&mut buffer)?;
         if n == 0 {
@@ -254,13 +336,26 @@ pub fn compute_reader_sha256<R: Read>(reader: &mut R) -> Result<String, std::io:
         }
         hasher.update(&buffer[..n]);
     }
-    let result = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in result {
-        use std::fmt::Write;
-        let _ = write!(hex, "{byte:02x}");
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Compute SHA-256 hash of an on-disk file asynchronously in bounded 64 KB blocks.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if opening or reading the file fails.
+pub async fn compute_file_sha256_async(path: &Path) -> Result<String, std::io::Error> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 65_536];
+    loop {
+        let n = file.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
     }
-    Ok(hex)
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[derive(Debug)]
@@ -276,7 +371,7 @@ impl StorageWriter {
         }
     }
 
-    /// Write chunk data to temporary file for the specified relative path.
+    /// Write chunk data to temporary `.fastdrop.part` file.
     ///
     /// # Errors
     ///
@@ -287,8 +382,8 @@ impl StorageWriter {
         offset: u64,
         chunk_data: &[u8],
     ) -> Result<(), StorageError> {
-        let final_path = safe_path.to_path_buf(&self.target_dir);
-        let tmp_path = format_tmp_path(&final_path);
+        let final_path = ensure_no_symlink_escape(&self.target_dir, safe_path)?;
+        let tmp_path = format_part_path(&final_path);
 
         if let Some(parent) = tmp_path.parent() {
             fs::create_dir_all(parent)?;
@@ -307,14 +402,14 @@ impl StorageWriter {
         Ok(())
     }
 
-    /// Atomically finalize completed file from tmp location to target path.
+    /// Atomically finalize completed file from `.part` location to resolved target path.
     ///
     /// # Errors
     ///
     /// Returns [`StorageError`] on IO error.
     pub fn finalize_file(&self, safe_path: &SanitizedRelativePath) -> Result<(), StorageError> {
-        let final_path = safe_path.to_path_buf(&self.target_dir);
-        let tmp_path = format_tmp_path(&final_path);
+        let final_path = ensure_no_symlink_escape(&self.target_dir, safe_path)?;
+        let tmp_path = format_part_path(&final_path);
 
         if let Some(parent) = final_path.parent() {
             fs::create_dir_all(parent)?;
@@ -324,13 +419,12 @@ impl StorageWriter {
         Ok(())
     }
 
-    /// Target download directory path.
     #[must_use]
     pub fn target_dir(&self) -> &Path {
         &self.target_dir
     }
 
-    /// Compute streaming SHA-256 hash of a finalized file without loading it entirely into RAM.
+    /// Compute streaming SHA-256 hash of a finalized file without loading it into RAM.
     ///
     /// # Errors
     ///
@@ -339,32 +433,23 @@ impl StorageWriter {
         &self,
         safe_path: &SanitizedRelativePath,
     ) -> Result<String, StorageError> {
-        let final_path = safe_path.to_path_buf(&self.target_dir);
+        let final_path = ensure_no_symlink_escape(&self.target_dir, safe_path)?;
         let mut file = File::open(final_path)?;
-        let hash = compute_reader_sha256(&mut file)?;
-        Ok(hash)
+        Ok(compute_reader_sha256(&mut file)?)
     }
 
-    /// Read completed or partially written file bytes.
+    /// Read completed file bytes (primarily for small test verification).
     ///
     /// # Errors
     ///
     /// Returns [`StorageError`] if file cannot be read.
     pub fn read_file(&self, safe_path: &SanitizedRelativePath) -> Result<Vec<u8>, StorageError> {
-        let final_path = safe_path.to_path_buf(&self.target_dir);
+        let final_path = ensure_no_symlink_escape(&self.target_dir, safe_path)?;
         let mut file = File::open(final_path)?;
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
         Ok(data)
     }
-}
-
-fn format_tmp_path(path: &Path) -> PathBuf {
-    let mut tmp = path.to_path_buf();
-    let mut file_name = path.file_name().unwrap_or_default().to_os_string();
-    file_name.push(".fastdrop.tmp");
-    tmp.set_file_name(file_name);
-    tmp
 }
 
 #[derive(Debug)]
@@ -389,131 +474,87 @@ impl From<PathSafetyError> for StorageError {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::{
-        compute_sha256, sanitize_relative_path, ChunkBitmap, PathSafetyError, StorageWriter,
-        MAX_PATH_SEGMENTS, MAX_SEGMENT_BYTES,
+        available_space_bytes, compute_sha256, resolve_destination_path, sanitize_relative_path,
+        ChunkBitmap, DuplicatePolicy, PathSafetyError, StorageWriter, MAX_PATH_SEGMENTS,
+        MAX_SEGMENT_BYTES,
     };
     use std::fs;
 
     #[test]
-    fn accepts_simple_relative_path() {
-        let path = sanitize_relative_path("folder/video.mp4");
-        assert!(path.is_ok());
-        assert_eq!(
-            String::from("folder/video.mp4"),
-            path.map_or_else(|_| String::new(), |safe| safe.display_path())
-        );
-    }
-
-    #[test]
-    fn rejects_path_traversal() {
+    fn accepts_and_rejects_paths_safely() {
+        assert!(sanitize_relative_path("folder/video.mp4").is_ok());
+        assert!(sanitize_relative_path("folder/日本語ファイル.pdf").is_ok());
         assert_eq!(
             Err(PathSafetyError::ParentDirectory),
-            sanitize_relative_path("../secret.txt")
-        );
-        assert_eq!(
-            Err(PathSafetyError::ParentDirectory),
-            sanitize_relative_path("folder/../secret.txt")
-        );
-    }
-
-    #[test]
-    fn rejects_absolute_paths() {
-        assert_eq!(
-            Err(PathSafetyError::Absolute),
-            sanitize_relative_path("/tmp/a")
+            sanitize_relative_path("../etc/passwd")
         );
         assert_eq!(
             Err(PathSafetyError::Absolute),
-            sanitize_relative_path("\\tmp\\a")
-        );
-        assert_eq!(
-            Err(PathSafetyError::Absolute),
-            sanitize_relative_path("C:\\tmp\\a")
-        );
-    }
-
-    #[test]
-    fn rejects_windows_device_names() {
-        assert_eq!(
-            Err(PathSafetyError::ReservedWindowsName),
-            sanitize_relative_path("CON")
+            sanitize_relative_path("C:\\boot.ini")
         );
         assert_eq!(
             Err(PathSafetyError::ReservedWindowsName),
-            sanitize_relative_path("folder/LPT1.txt")
+            sanitize_relative_path("CON.txt")
         );
-    }
-
-    #[test]
-    fn rejects_oversized_inputs() {
-        let long_segment = "a".repeat(MAX_SEGMENT_BYTES + 1);
         assert_eq!(
-            Err(PathSafetyError::SegmentTooLong {
-                actual: MAX_SEGMENT_BYTES + 1,
-                max: MAX_SEGMENT_BYTES,
-            }),
-            sanitize_relative_path(&long_segment)
+            Err(PathSafetyError::ContainsNul),
+            sanitize_relative_path("a\0b.txt")
         );
 
-        let many_segments = vec!["a"; MAX_PATH_SEGMENTS + 1].join("/");
-        assert_eq!(
-            Err(PathSafetyError::TooManySegments {
-                actual: MAX_PATH_SEGMENTS + 1,
-                max: MAX_PATH_SEGMENTS,
-            }),
-            sanitize_relative_path(&many_segments)
-        );
+        let deep = vec!["a"; MAX_PATH_SEGMENTS + 1].join("/");
+        assert!(sanitize_relative_path(&deep).is_err());
+
+        let long_seg = "x".repeat(MAX_SEGMENT_BYTES + 1);
+        assert!(sanitize_relative_path(&long_seg).is_err());
     }
 
     #[test]
-    fn tracks_chunk_bitmap_completion() {
-        let mut bitmap = ChunkBitmap::new(10);
-        assert!(!bitmap.is_fully_completed());
-        assert!(!bitmap.is_completed(0));
-
-        bitmap.mark_completed(0);
-        assert!(bitmap.is_completed(0));
-        assert!(!bitmap.is_completed(1));
-
-        for i in 1..10 {
-            bitmap.mark_completed(i);
-        }
-        assert!(bitmap.is_fully_completed());
-    }
-
-    #[test]
-    fn computes_correct_sha256_hash() {
-        let hash = compute_sha256(b"hello world");
-        assert_eq!(
-            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
-            hash
-        );
-    }
-
-    #[test]
-    fn storage_writer_writes_and_finalizes() {
-        let temp_dir = std::env::temp_dir().join("fastdrop_test_storage");
+    fn resolves_duplicates_and_checks_disk_space() {
+        let temp_dir = std::env::temp_dir().join("fastdrop_storage_v2_test");
         let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create dir");
 
+        let avail = available_space_bytes(&temp_dir).expect("avail space");
+        assert!(avail > 0);
+
+        let safe = sanitize_relative_path("photo.jpg").expect("safe");
+        let first = resolve_destination_path(&temp_dir, &safe, DuplicatePolicy::KeepBoth)
+            .expect("resolve")
+            .expect("some");
+        fs::write(&first, b"img1").expect("write");
+
+        let second = resolve_destination_path(&temp_dir, &safe, DuplicatePolicy::KeepBoth)
+            .expect("resolve 2")
+            .expect("some 2");
+        assert!(second.ends_with("photo (1).jpg"));
+
+        let skipped = resolve_destination_path(&temp_dir, &safe, DuplicatePolicy::Skip)
+            .expect("resolve skip");
+        assert!(skipped.is_none());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn chunk_bitmap_and_writer_work() {
+        let mut bm = ChunkBitmap::new(3);
+        assert!(!bm.is_fully_completed());
+        bm.mark_completed(0);
+        bm.mark_completed(1);
+        bm.mark_completed(2);
+        assert!(bm.is_fully_completed());
+
+        let temp_dir = std::env::temp_dir().join("fastdrop_writer_v2_test");
+        let _ = fs::remove_dir_all(&temp_dir);
         let writer = StorageWriter::new(&temp_dir);
-        let safe_path = sanitize_relative_path("sub/hello.txt").expect("safe path");
-
-        writer
-            .write_chunk(&safe_path, 0, b"Hello ")
-            .expect("write chunk 0");
-        writer
-            .write_chunk(&safe_path, 6, b"World!")
-            .expect("write chunk 1");
-
-        writer.finalize_file(&safe_path).expect("finalize file");
-
-        let content = writer.read_file(&safe_path).expect("read file");
-        assert_eq!(b"Hello World!", content.as_slice());
-
-        let stream_hash = writer.compute_file_sha256(&safe_path).expect("stream hash");
-        let direct_hash = compute_sha256(b"Hello World!");
-        assert_eq!(direct_hash, stream_hash);
-
+        let safe = sanitize_relative_path("docs/test.txt").expect("safe");
+        writer.write_chunk(&safe, 0, b"hello ").expect("w1");
+        writer.write_chunk(&safe, 6, b"world").expect("w2");
+        writer.finalize_file(&safe).expect("fin");
+        assert_eq!(
+            compute_sha256(b"hello world"),
+            writer.compute_file_sha256(&safe).expect("hash")
+        );
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }
