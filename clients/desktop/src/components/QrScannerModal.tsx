@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
-import { Camera, QrCode, Upload, X } from "lucide-react";
+import { ScanLine, Upload } from "lucide-react";
 import { parsePairingQrPayload } from "../utils/format";
+import { Button } from "./ui/Button";
+import { SheetOrDialog } from "./ui/SheetOrDialog";
 
 interface QrScannerModalProps {
   open: boolean;
@@ -16,7 +18,7 @@ export function QrScannerModal({
 }: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const [manualQrText, setManualQrText] = useState("");
+  const [manualText, setManualText] = useState("");
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
 
@@ -42,7 +44,7 @@ export function QrScannerModal({
 
     async function startCamera() {
       if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError("Camera access unavailable. Paste a pairing URI or upload a QR image below.");
+        setCameraError("Camera preview unavailable. Connect by IP or upload a QR image below.");
         return;
       }
       try {
@@ -90,7 +92,7 @@ export function QrScannerModal({
         });
       } catch {
         if (!cancelled) {
-          setCameraError("Camera permission denied or no camera found. Use image upload or manual paste.");
+          setCameraError("Camera permission not granted. Upload a QR screenshot or type the device IP below.");
         }
       }
     }
@@ -103,8 +105,6 @@ export function QrScannerModal({
       stopCamera();
     };
   }, [open, onClose, onResolvedEndpoint]);
-
-  if (!open) return null;
 
   const handleImageUpload = async (file: File | undefined) => {
     if (!file) return;
@@ -125,18 +125,18 @@ export function QrScannerModal({
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const code = jsQR(data.data, data.width, data.height);
       if (!code?.data) {
-        setCameraError("No valid FastDrop QR code detected in that image.");
+        setCameraError("No valid QR code found in that image.");
         return;
       }
       const parsed = parsePairingQrPayload(code.data);
       if (!parsed) {
-        setCameraError("QR code is not a valid FastDrop pairing URI.");
+        setCameraError("That QR code is not a fastdrop pairing code.");
         return;
       }
       await onResolvedEndpoint(`${parsed.ip}:${parsed.port}`);
       onClose();
     } catch {
-      setCameraError("Could not read QR image file.");
+      setCameraError("Could not read that image.");
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -144,41 +144,25 @@ export function QrScannerModal({
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = parsePairingQrPayload(manualQrText);
+    const parsed = parsePairingQrPayload(manualText);
     if (!parsed) {
-      setCameraError("Enter a valid fastdrop://pair URI or IP:port (e.g. 192.168.1.42:53317).");
+      setCameraError("Enter a valid IP address (e.g. 192.168.1.42) or pairing link.");
       return;
     }
     await onResolvedEndpoint(`${parsed.ip}:${parsed.port}`);
+    setManualText("");
     onClose();
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="qr-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+    <SheetOrDialog
+      open={open}
+      onClose={onClose}
+      title="Connect manually"
+      subtitle="Scan a pairing QR code or type the device IP address."
     >
-      <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <QrCode className="h-5 w-5 text-[var(--primary)]" />
-            <h2 id="qr-modal-title" className="text-base font-semibold text-[var(--text-primary)]">
-              Connect via QR Code
-            </h2>
-          </div>
-          <button
-            type="button"
-            aria-label="Close QR scanner"
-            onClick={onClose}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="mb-4 overflow-hidden rounded-xl border border-[var(--border)] bg-black/40">
+      <div className="space-y-4">
+        <div className="overflow-hidden rounded-[12px] border border-[var(--border)] bg-[#0A0A0A]">
           {cameraActive ? (
             <video
               ref={videoRef}
@@ -187,54 +171,48 @@ export function QrScannerModal({
               className="aspect-video w-full object-cover"
             />
           ) : (
-            <div className="flex aspect-video flex-col items-center justify-center gap-2 p-4 text-center text-xs text-[var(--text-secondary)]">
-              <Camera className="h-8 w-8 opacity-60" />
-              <span>{cameraError ?? "Initializing camera scanner..."}</span>
+            <div className="flex aspect-video flex-col items-center justify-center gap-2 p-4 text-center text-[13px] text-[#A3A3A3]">
+              <ScanLine className="h-8 w-8 text-[#C6FF00]" strokeWidth={1.75} />
+              <span>{cameraError ?? "Starting camera..."}</span>
             </div>
           )}
         </div>
 
-        <div className="mb-4">
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
-            <Upload className="h-4 w-4 text-[var(--primary)]" />
-            <span>Scan from QR Screenshot / Image</span>
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                void handleImageUpload(e.target.files?.[0]);
-              }}
-            />
-          </label>
-        </div>
+        <label className="flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[9px] border border-dashed border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 py-2 text-[14px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]">
+          <Upload className="h-4 w-4" strokeWidth={1.75} />
+          <span>Choose QR image</span>
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              void handleImageUpload(e.target.files?.[0]);
+            }}
+          />
+        </label>
 
-        <form onSubmit={(e) => void handleManualSubmit(e)} className="space-y-2">
+        <form onSubmit={(e) => void handleManualSubmit(e)} className="space-y-2 border-t border-[var(--border)] pt-3">
           <label
-            htmlFor="qr-manual-input"
-            className="block text-xs font-medium text-[var(--text-secondary)]"
+            htmlFor="manual-connect-input"
+            className="block text-[12px] font-medium text-[var(--text-secondary)]"
           >
-            Or paste QR payload / endpoint
+            Device IP address or pairing URI
           </label>
           <div className="flex gap-2">
             <input
-              id="qr-manual-input"
+              id="manual-connect-input"
               type="text"
-              value={manualQrText}
-              onChange={(e) => setManualQrText(e.target.value)}
-              placeholder="fastdrop://pair?ip=192.168... or 192.168.1.50"
-              className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
+              value={manualText}
+              onChange={(e) => setManualText(e.target.value)}
+              placeholder="192.168.1.42 or fastdrop://pair?..."
+              className="min-w-0 flex-1 rounded-[9px] border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2.5 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
-            <button
-              type="submit"
-              className="rounded-xl bg-[var(--primary)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--primary-hover)]"
-            >
+            <Button type="submit" variant="primary" size="md">
               Connect
-            </button>
+            </Button>
           </div>
         </form>
       </div>
-    </div>
+    </SheetOrDialog>
   );
 }
-

@@ -34,7 +34,7 @@ Executed `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -
   - Byte formatting & QR payload URI parsing (`fastdrop://pair?...` and bare `IP:port`).
   - Honest empty device state, manual IP probing, `sendToPeer` IPC dispatch, `IncomingOfferModal` accept flow, and view switching (`Send`, `Receive`, `History`, `Settings`).
 - **TypeScript & Vite Production Build (`npm run build`)**: **Passed** (`tsc -b && vite build`).
-- **Playwright Responsive Layout & Theme Audit (`check_responsive.mjs`)**: **Passed** across all 6 viewports (`320px`, `360px`, `390px`, `430px`, `768px`, `1280px`), all 4 tabs (`Send`, `Receive`, `History`, `Settings`), both Dark and Light themes (`scrollWidth === innerWidth`, zero console or page errors).
+- **Playwright Responsive Layout & Theme Audit (`check_responsive.mjs`)**: **Passed** across 16 viewport × theme combinations (`320x640`, `360x740`, `390x844`, `430x932`, `667x375` landscape, `768x1024` tablet, `840x620` small desktop, `1440x900` large desktop) in both Dark (`#0A0A0A`) and Light (`#FFFFFF`) themes across all 4 tabs (`Send`, `Receive`, `History`, `Settings`), verifying local `Tiny5 Duo` font loading (`document.fonts.check`), zero horizontal overflow, and zero console errors.
 
 ---
 

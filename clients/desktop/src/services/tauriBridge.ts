@@ -55,6 +55,9 @@ export interface FastDropBackendAdapter {
   revokeTrustedDevice: (deviceId: string) => Promise<void>;
   listTransferHistory: () => Promise<TransferHistoryRecord[]>;
   clearTransferHistory: () => Promise<void>;
+  deleteHistoryEntry: (transferId: string) => Promise<void>;
+  openFilePath: (path: string) => Promise<void>;
+  openContainingFolder: (path: string) => Promise<void>;
   getDiagnostics: () => Promise<NetworkDiagnosticsReport>;
   getGatewayStatus: () => Promise<BrowserGatewayStatus>;
   getActiveInterfaces: () => Promise<NetworkInterfaceInfo[]>;
@@ -72,6 +75,7 @@ declare global {
     openWifiSettings: () => void;
     openDownloadFolder: () => void;
     saveToDownloads: (sourcePath: string, relativeName: string) => void;
+    setThemeBars: (isDark: boolean) => void;
     startForegroundSync: (title: string) => void;
     stopForegroundSync: () => void;
   }
@@ -176,6 +180,9 @@ const nativeTauriAdapter: FastDropBackendAdapter = {
   revokeTrustedDevice: (deviceId) => invoke<void>("revoke_trusted_device", { deviceId }),
   listTransferHistory: () => invoke<TransferHistoryRecord[]>("list_transfer_history"),
   clearTransferHistory: () => invoke<void>("clear_transfer_history"),
+  deleteHistoryEntry: (transferId) => invoke<void>("delete_history_entry", { transferId }),
+  openFilePath: (path) => invoke<void>("open_file_path", { path }),
+  openContainingFolder: (path) => invoke<void>("open_containing_folder", { path }),
   getDiagnostics: () => invoke<NetworkDiagnosticsReport>("get_diagnostics"),
   getGatewayStatus: () => invoke<BrowserGatewayStatus>("get_gateway_status"),
   getActiveInterfaces: () => invoke<NetworkInterfaceInfo[]>("get_active_interfaces"),
@@ -274,6 +281,9 @@ const nonTauriPreviewAdapter: FastDropBackendAdapter = {
   revokeTrustedDevice: async () => {},
   listTransferHistory: async () => [],
   clearTransferHistory: async () => {},
+  deleteHistoryEntry: async () => {},
+  openFilePath: async () => {},
+  openContainingFolder: async () => {},
   getDiagnostics: async () => ({
     appVersion: "2.0.0",
     protocolVersion: "1.0",

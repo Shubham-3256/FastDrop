@@ -1,15 +1,89 @@
-import { AlertCircle, CheckCircle2, FolderOpen, Pause, Play, ShieldCheck, Trash2, X } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  FolderOpen,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useFastDropStore } from "../store/useFastDropStore";
+import type { TransferState } from "../types/fastdrop";
 import { formatBytes, formatEta } from "../utils/format";
+import { Button } from "./ui/Button";
+import { StatusBadge } from "./ui/StateBlocks";
+
+function stateFriendlyLabel(state: TransferState, isSender: boolean): string {
+  switch (state) {
+    case "CONNECTING":
+      return "Connecting...";
+    case "AUTHENTICATING":
+      return "Verifying device...";
+    case "AWAITING_ACCEPTANCE":
+      return "Waiting for approval";
+    case "TRANSFERRING":
+      return isSender ? "Sending your files..." : "Receiving files...";
+    case "PAUSED":
+      return "Paused";
+    case "VERIFYING":
+      return "Verifying integrity...";
+    case "COMPLETED":
+      return "All done";
+    case "REJECTED":
+      return "Declined";
+    case "CANCELLED":
+      return "Cancelled";
+    case "FAILED":
+      return "Connection interrupted";
+    default:
+      return "Ready";
+  }
+}
+
+function AnimatedDoneCheck() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <circle cx="12" cy="12" r="11" fill="var(--accent)" />
+      <motion.path
+        d="M7.5 12.5L10.5 15.5L16.5 9"
+        stroke="#0A0A0A"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        initial={{ pathLength: 0 }}
+        animate={{ pathLength: 1 }}
+        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+      />
+    </svg>
+  );
+}
 
 export function ActiveTransferBanner() {
   const transfer = useFastDropStore((s) => s.transfer);
+  const transferExpanded = useFastDropStore((s) => s.transferExpanded);
+  const setTransferExpanded = useFastDropStore((s) => s.setTransferExpanded);
+  const sessionTransfers = useFastDropStore((s) => s.sessionTransfers);
   const selectedFiles = useFastDropStore((s) => s.selectedFiles);
+  const lastTargetPeer = useFastDropStore((s) => s.lastTargetPeer);
+
   const pauseTransfer = useFastDropStore((s) => s.pauseTransfer);
   const resumeTransfer = useFastDropStore((s) => s.resumeTransfer);
   const cancelTransfer = useFastDropStore((s) => s.cancelTransfer);
   const dismissTransfer = useFastDropStore((s) => s.dismissTransfer);
+  const retryLastTransfer = useFastDropStore((s) => s.retryLastTransfer);
   const openDownloadFolder = useFastDropStore((s) => s.openDownloadFolder);
   const clearSelectedFiles = useFastDropStore((s) => s.clearSelectedFiles);
 
@@ -39,121 +113,119 @@ export function ActiveTransferBanner() {
   const isSuccess = transfer.state === "COMPLETED";
   const isTerminal = isSuccess || isError;
 
+  const statusText = stateFriendlyLabel(transfer.state, transfer.isSender);
+
   return (
     <motion.section
-      initial={{ opacity: 0, y: -8 }}
+      initial={{ opacity: 0, y: -10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18 }}
+      transition={{ duration: 0.2 }}
       aria-live="polite"
-      className="mb-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm"
+      className="mb-6 rounded-[14px] border border-[var(--border-strong)] bg-[var(--surface)] p-4 shadow-[var(--shadow-sm)]"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            {isSuccess && <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" />}
-            {isError && <AlertCircle className="h-4 w-4 shrink-0 text-[var(--error)]" />}
-            <span className="text-sm font-semibold text-[var(--text-primary)]">
-              {transfer.isSender ? "Sending to" : "Receiving from"}{" "}
-              {transfer.remotePeerName ?? "Peer"}
-            </span>
-            <span className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              {transfer.state.replace(/_/g, " ")}
-            </span>
-            {transfer.sasCode && (
-              <span
-                title="Short Authentication String (SAS)"
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                SAS {transfer.sasCode}
-              </span>
-            )}
-          </div>
-
-          <div className="truncate text-xs text-[var(--text-secondary)]">
-            {transfer.currentFile
-              ? `${transfer.currentFile} (File ${Math.min(transfer.fileIndex + 1, Math.max(transfer.totalFiles, 1))}/${Math.max(transfer.totalFiles, 1)})`
-              : `${transfer.totalFiles} item(s)`}
-          </div>
-          {transfer.errorMessage && (
-            <p className="text-xs font-medium text-[var(--error)]">{transfer.errorMessage}</p>
+      {/* Compact Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setTransferExpanded(!transferExpanded)}
+          aria-expanded={transferExpanded}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          {isSuccess ? (
+            <AnimatedDoneCheck />
+          ) : isError ? (
+            <AlertCircle className="h-5 w-5 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />
+          ) : transfer.isSender ? (
+            <ArrowUpRight className="h-5 w-5 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />
+          ) : (
+            <ArrowDownLeft className="h-5 w-5 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />
           )}
-        </div>
 
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
+                {statusText}
+              </span>
+              <StatusBadge tone={isSuccess ? "accent" : isError ? "emphasis" : "neutral"}>
+                {transfer.isSender ? "To" : "From"} {transfer.remotePeerName ?? "Peer"}
+              </StatusBadge>
+              <span className="tabular-nums text-[13px] font-semibold text-[var(--text-primary)]">
+                {pct}%
+              </span>
+            </div>
+            <div className="mt-0.5 truncate text-[13px] text-[var(--text-secondary)]">
+              {transfer.currentFile || `${transfer.totalFiles} item(s)`}
+            </div>
+          </div>
+
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
+            {transferExpanded ? (
+              <ChevronUp className="h-4 w-4" strokeWidth={1.75} />
+            ) : (
+              <ChevronDown className="h-4 w-4" strokeWidth={1.75} />
+            )}
+          </span>
+        </button>
+
+        {/* Quick Inline Controls */}
         <div className="flex flex-wrap items-center gap-2">
+          {isRunning && transfer.isSender && transfer.state === "TRANSFERRING" && (
+            <Button size="sm" variant="secondary" onClick={() => void pauseTransfer()} aria-label="Pause transfer">
+              <Pause className="h-4 w-4" strokeWidth={1.75} />
+              <span>Pause</span>
+            </Button>
+          )}
+          {isRunning && transfer.isSender && transfer.state === "PAUSED" && (
+            <Button size="sm" variant="primary" onClick={() => void resumeTransfer()} aria-label="Resume transfer">
+              <Play className="h-4 w-4" strokeWidth={1.75} />
+              <span>Resume</span>
+            </Button>
+          )}
           {isRunning && (
-            <>
-              {transfer.isSender && transfer.state === "TRANSFERRING" && (
-                <button
-                  type="button"
-                  onClick={() => void pauseTransfer()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
-                >
-                  <Pause className="h-3.5 w-3.5" />
-                  <span>Pause</span>
-                </button>
-              )}
-              {transfer.isSender && transfer.state === "PAUSED" && (
-                <button
-                  type="button"
-                  onClick={() => void resumeTransfer()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--primary-hover)]"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>Resume</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void cancelTransfer()}
-                aria-label="Cancel transfer"
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-3 py-1.5 text-xs font-medium text-[var(--error)] hover:bg-[var(--error)]/20"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>Cancel</span>
-              </button>
-            </>
+            <Button size="sm" variant="outline" onClick={() => void cancelTransfer()} aria-label="Cancel transfer">
+              <X className="h-4 w-4" strokeWidth={1.75} />
+              <span>Cancel</span>
+            </Button>
           )}
 
           {isSuccess && !transfer.isSender && (
-            <button
-              type="button"
-              onClick={() => void openDownloadFolder()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-[var(--primary)]" />
-              <span>Open Downloads</span>
-            </button>
+            <Button size="sm" variant="secondary" onClick={() => void openDownloadFolder()}>
+              <FolderOpen className="h-4 w-4" strokeWidth={1.75} />
+              <span>Open folder</span>
+            </Button>
           )}
 
           {isSuccess && transfer.isSender && selectedFiles.length > 0 && (
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="secondary"
               onClick={async () => {
                 await clearSelectedFiles();
                 await dismissTransfer();
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clear Queue & Done</span>
-            </button>
+              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+              <span>Clear queue</span>
+            </Button>
+          )}
+
+          {isError && transfer.isSender && lastTargetPeer && selectedFiles.length > 0 && (
+            <Button size="sm" variant="secondary" onClick={() => void retryLastTransfer()}>
+              <RefreshCw className="h-4 w-4" strokeWidth={1.75} />
+              <span>Retry</span>
+            </Button>
           )}
 
           {isTerminal && (
-            <button
-              type="button"
-              onClick={() => void dismissTransfer()}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--primary-hover)]"
-            >
+            <Button size="sm" variant="primary" onClick={() => void dismissTransfer()}>
               <span>Done</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
 
-      {/* Progress Track */}
-      <div className="mt-3 space-y-1.5">
+      {/* Linear Progress Track */}
+      <div className="mt-3">
         <div
           role="progressbar"
           aria-valuenow={pct}
@@ -162,31 +234,94 @@ export function ActiveTransferBanner() {
           className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]"
         >
           <div
-            className="h-full rounded-full transition-all duration-150"
+            className="h-full rounded-full transition-[width] duration-150 ease-out"
             style={{
               width: `${pct}%`,
-              backgroundColor: isError
-                ? "var(--error)"
-                : isSuccess
-                  ? "var(--success)"
-                  : "var(--primary)",
+              backgroundColor: isError ? "var(--text-muted)" : "var(--accent)",
             }}
           />
         </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <span>
-            {formatBytes(transfer.bytesTransferred)} / {formatBytes(transfer.totalBytes)} ({pct}%)
-          </span>
-          <span>
-            {isSuccess
-              ? "Verified (SHA-256)"
-              : transfer.speedMbps > 0
-                ? `${transfer.speedMbps.toFixed(1)} MB/s · ETA ${formatEta(transfer.etaSeconds)}`
-                : `ETA ${formatEta(transfer.etaSeconds)}`}
-          </span>
-        </div>
       </div>
+
+      {/* Expandable Detail + Multi-Transfer Queue Drawer */}
+      <AnimatePresence initial={false}>
+        {transferExpanded && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            <div className="mt-4 space-y-3 border-t border-[var(--border)] pt-3 text-[13px]">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <div className="text-[12px] text-[var(--text-muted)]">Transferred</div>
+                  <div className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    {formatBytes(transfer.bytesTransferred)} / {formatBytes(transfer.totalBytes)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-[var(--text-muted)]">Speed</div>
+                  <div className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    {transfer.speedMbps > 0 ? `${transfer.speedMbps.toFixed(1)} MB/s` : "--"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-[var(--text-muted)]">Remaining</div>
+                  <div className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    {isSuccess ? "0s" : formatEta(transfer.etaSeconds)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-[var(--text-muted)]">Files</div>
+                  <div className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    {Math.min(transfer.fileIndex + 1, Math.max(transfer.totalFiles, 1))} /{" "}
+                    {Math.max(transfer.totalFiles, 1)}
+                  </div>
+                </div>
+              </div>
+
+              {transfer.sasCode && (
+                <div className="inline-flex items-center gap-2 rounded-[9px] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[12px] text-[var(--text-primary)]">
+                  <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Verification code:</span>
+                  <strong className="tabular-nums tracking-wider">{transfer.sasCode}</strong>
+                </div>
+              )}
+
+              {transfer.errorMessage && (
+                <p className="rounded-[9px] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3 py-2 text-[13px] text-[var(--text-primary)]">
+                  {transfer.errorMessage}
+                </p>
+              )}
+
+              {sessionTransfers.length > 1 && (
+                <div className="pt-1">
+                  <div className="mb-1.5 text-[12px] font-medium text-[var(--text-muted)]">
+                    Recent Queue ({sessionTransfers.length})
+                  </div>
+                  <ul className="space-y-1">
+                    {sessionTransfers.slice(0, 4).map((item) => (
+                      <li
+                        key={item.transferId}
+                        className="flex items-center justify-between gap-2 rounded-[8px] bg-[var(--surface-elevated)] px-3 py-1.5 text-[12px]"
+                      >
+                        <span className="truncate text-[var(--text-primary)]">
+                          {item.currentFile || item.remotePeerName || "Transfer"}
+                        </span>
+                        <span className="shrink-0 text-[var(--text-secondary)]">
+                          {stateFriendlyLabel(item.state, item.isSender)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.section>
   );
 }

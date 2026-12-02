@@ -36,12 +36,17 @@ interface FastDropStore {
   initialized: boolean;
   isNative: boolean;
   resolvedTheme: "dark" | "light";
+  animationsEnabled: boolean;
+  notificationsEnabled: boolean;
   deviceInfo: LocalDeviceSummary | null;
   settings: AppSettingsRecord | null;
   selectedFiles: SelectedFileDto[];
   peers: PeerInfo[];
   isRefreshingPeers: boolean;
   transfer: TransferProgressSnapshot;
+  transferExpanded: boolean;
+  sessionTransfers: TransferProgressSnapshot[];
+  lastTargetPeer: PeerInfo | null;
   incomingOffer: IncomingOfferPrompt | null;
   trustedDevices: TrustedDeviceRecord[];
   history: TransferHistoryRecord[];
@@ -52,7 +57,10 @@ interface FastDropStore {
   isAddingPeer: boolean;
 
   setActiveTab: (tab: NavTab) => void;
+  setTransferExpanded: (expanded: boolean) => void;
   setManualIpInput: (val: string) => void;
+  setAnimationsEnabled: (enabled: boolean) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
   pushToast: (kind: ToastNotice["kind"], message: string) => void;
   dismissToast: (id: number) => void;
   applyTheme: (themeSetting: string) => void;
@@ -66,6 +74,7 @@ interface FastDropStore {
   removeSelectedFile: (index: number) => Promise<void>;
   clearSelectedFiles: () => Promise<void>;
   sendToPeer: (peer: PeerInfo) => Promise<void>;
+  retryLastTransfer: () => Promise<void>;
   acceptIncomingOffer: (trustSender: boolean) => Promise<void>;
   rejectIncomingOffer: () => Promise<void>;
   pauseTransfer: () => Promise<void>;
@@ -76,7 +85,10 @@ interface FastDropStore {
   pickDownloadFolder: () => Promise<string | null>;
   revokeTrustedDevice: (deviceId: string) => Promise<void>;
   refreshHistory: () => Promise<void>;
+  deleteHistoryEntry: (transferId: string) => Promise<void>;
   clearHistory: () => Promise<void>;
+  openFilePath: (path: string) => Promise<void>;
+  openContainingFolder: (path: string) => Promise<void>;
   refreshDiagnostics: () => Promise<void>;
   refreshGateway: () => Promise<void>;
   openDownloadFolder: () => Promise<void>;
@@ -101,6 +113,21 @@ const DEFAULT_TRANSFER: TransferProgressSnapshot = {
 
 let toastSeq = 1;
 
+function readBoolPref(key: string, fallback: boolean): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return fallback;
+  const v = window.localStorage.getItem(key);
+  if (v === null) return fallback;
+  return v === "true";
+}
+
+function writeBoolPref(key: string, val: boolean) {
+  try {
+    window.localStorage.setItem(key, val ? "true" : "false");
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 function resolveThemeName(setting: string): "dark" | "light" {
   if (setting === "light") return "light";
   if (setting === "dark") return "dark";
@@ -119,17 +146,38 @@ function isTerminalState(state: string | null): boolean {
   );
 }
 
+function upsertSessionTransfer(
+  list: TransferProgressSnapshot[],
+  item: TransferProgressSnapshot
+): TransferProgressSnapshot[] {
+  if (!item.transferId || item.state === "IDLE" || item.state === "DISCOVERING") {
+    return list;
+  }
+  const idx = list.findIndex((t) => t.transferId === item.transferId);
+  if (idx >= 0) {
+    const next = [...list];
+    next[idx] = item;
+    return next;
+  }
+  return [item, ...list].slice(0, 8);
+}
+
 export const useFastDropStore = create<FastDropStore>((set, get) => ({
   activeTab: "send",
   initialized: false,
   isNative: true,
   resolvedTheme: "dark",
+  animationsEnabled: readBoolPref("fastdrop.animations", true),
+  notificationsEnabled: readBoolPref("fastdrop.notifications", true),
   deviceInfo: null,
   settings: null,
   selectedFiles: [],
   peers: [],
   isRefreshingPeers: false,
   transfer: DEFAULT_TRANSFER,
+  transferExpanded: false,
+  sessionTransfers: [],
+  lastTargetPeer: null,
   incomingOffer: null,
   trustedDevices: [],
   history: [],
@@ -150,9 +198,24 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
     }
   },
 
+  setTransferExpanded: (expanded) => set({ transferExpanded: expanded }),
   setManualIpInput: (val) => set({ manualIpInput: val }),
 
+  setAnimationsEnabled: (enabled) => {
+    writeBoolPref("fastdrop.animations", enabled);
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("reduce-motion", !enabled);
+    }
+    set({ animationsEnabled: enabled });
+  },
+
+  setNotificationsEnabled: (enabled) => {
+    writeBoolPref("fastdrop.notifications", enabled);
+    set({ notificationsEnabled: enabled });
+  },
+
   pushToast: (kind, message) => {
+    if (!get().notificationsEnabled && kind !== "error") return;
     const id = toastSeq++;
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
     setTimeout(() => {
@@ -168,6 +231,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
     if (typeof document !== "undefined") {
       document.documentElement.setAttribute("data-theme", resolved);
     }
+    window.FastDropAndroid?.setThemeBars?.(resolved === "dark");
     set({ resolvedTheme: resolved });
   },
 
@@ -176,19 +240,32 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
     const isNative = api.isNativeRuntime();
     set({ isNative });
 
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("reduce-motion", !get().animationsEnabled);
+    }
+
     try {
-      const [deviceInfo, settings, selectedFiles, peers, transfer, trustedDevices, history, diagnostics, gateway] =
-        await Promise.all([
-          api.getDeviceInfo(),
-          api.getSettings(),
-          api.getSelectedFiles(),
-          api.getDiscoveredPeers(),
-          api.getTransferStatus(),
-          api.listTrustedDevices(),
-          api.listTransferHistory(),
-          api.getDiagnostics(),
-          api.getGatewayStatus(),
-        ]);
+      const [
+        deviceInfo,
+        settings,
+        selectedFiles,
+        peers,
+        transfer,
+        trustedDevices,
+        history,
+        diagnostics,
+        gateway,
+      ] = await Promise.all([
+        api.getDeviceInfo(),
+        api.getSettings(),
+        api.getSelectedFiles(),
+        api.getDiscoveredPeers(),
+        api.getTransferStatus(),
+        api.listTrustedDevices(),
+        api.listTransferHistory(),
+        api.getDiagnostics(),
+        api.getGatewayStatus(),
+      ]);
 
       get().applyTheme(settings.theme);
 
@@ -211,32 +288,38 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
 
     const unlistenTransfer = await api.subscribeTransferEvents((ev: UiTransferEvent) => {
       if (ev.kind === "incoming_offer") {
-        set({
+        const nextTransfer: TransferProgressSnapshot = {
+          ...get().transfer,
+          transferId: ev.transferId,
+          isSender: false,
+          state: "AWAITING_ACCEPTANCE",
+          remotePeerName: ev.peerName,
+          totalFiles: ev.totalFiles ?? 1,
+          totalBytes: ev.totalBytes ?? 0,
+          bytesTransferred: 0,
+          currentFile: ev.currentFile ?? "",
+          errorMessage: null,
+        };
+        set((s) => ({
           incomingOffer: {
             transferId: ev.transferId,
             senderDeviceId: ev.senderDeviceId,
-            senderAlias: ev.peerName ?? "Unknown Device",
+            senderAlias: ev.peerName ?? "Nearby Device",
             senderFingerprint: ev.senderFingerprint,
             firstFile: ev.currentFile ?? "Incoming transfer",
             totalFiles: ev.totalFiles ?? 1,
             totalBytes: ev.totalBytes ?? 0,
           },
-          transfer: {
-            ...get().transfer,
-            transferId: ev.transferId,
-            isSender: false,
-            state: "AWAITING_ACCEPTANCE",
-            remotePeerName: ev.peerName,
-            totalFiles: ev.totalFiles ?? 1,
-            totalBytes: ev.totalBytes ?? 0,
-            bytesTransferred: 0,
-            currentFile: ev.currentFile ?? "",
-            errorMessage: null,
-          },
-        });
+          transfer: nextTransfer,
+          sessionTransfers: upsertSessionTransfer(s.sessionTransfers, nextTransfer),
+        }));
       } else if (ev.kind === "progress") {
-        set((s) => ({
-          transfer: {
+        set((s) => {
+          const sameTerminal =
+            s.transfer.transferId === ev.transferId && isTerminalState(s.transfer.state);
+          if (sameTerminal) return s;
+
+          const nextTransfer: TransferProgressSnapshot = {
             ...s.transfer,
             transferId: ev.transferId,
             isSender: ev.isSender,
@@ -248,14 +331,16 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
             totalBytes: ev.totalBytes ?? s.transfer.totalBytes,
             speedMbps: ev.speedMbps ?? s.transfer.speedMbps,
             etaSeconds: ev.etaSeconds ?? s.transfer.etaSeconds,
-          },
-        }));
+          };
+          return {
+            transfer: nextTransfer,
+            sessionTransfers: upsertSessionTransfer(s.sessionTransfers, nextTransfer),
+          };
+        });
       } else if (ev.kind === "state_changed") {
         const nextState = ev.state ?? get().transfer.state;
-        set((s) => ({
-          incomingOffer:
-            nextState === "AWAITING_ACCEPTANCE" ? s.incomingOffer : null,
-          transfer: {
+        set((s) => {
+          const nextTransfer: TransferProgressSnapshot = {
             ...s.transfer,
             transferId: ev.transferId,
             isSender: ev.isSender,
@@ -267,9 +352,17 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
                 ? s.transfer.totalBytes
                 : s.transfer.bytesTransferred,
             etaSeconds: nextState === "COMPLETED" ? 0 : s.transfer.etaSeconds,
-            errorMessage: ev.error ?? (nextState === "TRANSFERRING" ? null : s.transfer.errorMessage),
-          },
-        }));
+            errorMessage:
+              ev.error ?? (nextState === "TRANSFERRING" ? null : s.transfer.errorMessage),
+          };
+          return {
+            incomingOffer:
+              nextState === "AWAITING_ACCEPTANCE" ? s.incomingOffer : null,
+            transfer: nextTransfer,
+            sessionTransfers: upsertSessionTransfer(s.sessionTransfers, nextTransfer),
+          };
+        });
+
         if (nextState === "TRANSFERRING") {
           window.FastDropAndroid?.startForegroundSync(
             ev.peerName ? `Transferring with ${ev.peerName}` : "Transfer in progress"
@@ -278,12 +371,12 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
         if (nextState === "COMPLETED") {
           get().pushToast(
             "success",
-            ev.isSender
-              ? "Transfer delivered and SHA-256 verified."
-              : "File received, verified, and saved to Downloads."
+            ev.isSender ? "All done. Files verified." : "All done. Saved to Downloads."
           );
         } else if (nextState === "FAILED" && ev.error) {
           get().pushToast("error", ev.error);
+        } else if (nextState === "REJECTED") {
+          get().pushToast("info", "Transfer was declined.");
         }
         if (isTerminalState(nextState)) {
           window.FastDropAndroid?.stopForegroundSync();
@@ -334,7 +427,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
   probeManualPeer: async (ipOrAddr) => {
     const clean = ipOrAddr.trim();
     if (!clean) {
-      get().pushToast("error", "Enter an IP address or IP:port endpoint.");
+      get().pushToast("error", "Enter an IP address or pairing code.");
       return null;
     }
     set({ isAddingPeer: true });
@@ -342,7 +435,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
       const peer = await backend().probeManualPeer(clean);
       const peers = await backend().getDiscoveredPeers();
       set({ peers, manualIpInput: "" });
-      get().pushToast("success", `Connected to ${peer.alias} (${peer.primaryIp})`);
+      get().pushToast("success", `Connected to ${peer.alias}`);
       return peer;
     } catch (err) {
       get().pushToast("error", String(err));
@@ -395,25 +488,37 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
 
   sendToPeer: async (peer) => {
     if (get().selectedFiles.length === 0) {
-      get().pushToast("error", "Select at least one file or folder before sending.");
+      get().pushToast("error", "Pick files or a folder before sending.");
       return;
     }
     const targetAddr = `${peer.primaryIp}:${peer.port}`;
+    set({
+      lastTargetPeer: peer,
+      transferExpanded: false,
+      transfer: {
+        ...DEFAULT_TRANSFER,
+        isSender: true,
+        state: "CONNECTING",
+        remotePeerName: peer.alias,
+        totalFiles: get().selectedFiles.length,
+        totalBytes: get().selectedFiles.reduce((acc, f) => acc + f.sizeBytes, 0),
+        currentFile: get().selectedFiles[0]?.relativeName ?? "",
+      },
+    });
     try {
-      set({
-        transfer: {
-          ...DEFAULT_TRANSFER,
-          isSender: true,
-          state: "CONNECTING",
-          remotePeerName: peer.alias,
-          totalFiles: get().selectedFiles.length,
-          totalBytes: get().selectedFiles.reduce((acc, f) => acc + f.sizeBytes, 0),
-        },
-      });
       await backend().sendToPeer(targetAddr, peer.fingerprint || null, peer.alias);
     } catch (err) {
       get().pushToast("error", String(err));
     }
+  },
+
+  retryLastTransfer: async () => {
+    const peer = get().lastTargetPeer;
+    if (!peer || get().selectedFiles.length === 0) {
+      get().pushToast("error", "Select files and a target device to retry.");
+      return;
+    }
+    await get().sendToPeer(peer);
   },
 
   acceptIncomingOffer: async (trustSender) => {
@@ -466,7 +571,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
 
   dismissTransfer: async () => {
     await backend().dismissTransfer();
-    set({ transfer: DEFAULT_TRANSFER });
+    set({ transfer: DEFAULT_TRANSFER, transferExpanded: false });
   },
 
   updateSettings: async (next) => {
@@ -479,7 +584,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
         backend().getDiagnostics(),
       ]);
       set({ settings: saved, deviceInfo, gateway, diagnostics });
-      get().pushToast("success", "Settings saved.");
+      get().pushToast("success", "Preferences saved.");
     } catch (err) {
       get().pushToast("error", String(err));
     }
@@ -501,7 +606,18 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
       const history = await backend().listTransferHistory();
       set({ history });
     } catch {
-      // ignore read failure in preview
+      // ignore in preview
+    }
+  },
+
+  deleteHistoryEntry: async (transferId) => {
+    try {
+      await backend().deleteHistoryEntry(transferId);
+      set((s) => ({
+        history: s.history.filter((h) => h.transferId !== transferId),
+      }));
+    } catch (err) {
+      get().pushToast("error", String(err));
     }
   },
 
@@ -509,6 +625,22 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
     await backend().clearTransferHistory();
     set({ history: [] });
     get().pushToast("info", "Transfer history cleared.");
+  },
+
+  openFilePath: async (path) => {
+    try {
+      await backend().openFilePath(path);
+    } catch (err) {
+      get().pushToast("error", String(err));
+    }
+  },
+
+  openContainingFolder: async (path) => {
+    try {
+      await backend().openContainingFolder(path);
+    } catch (err) {
+      get().pushToast("error", String(err));
+    }
   },
 
   refreshDiagnostics: async () => {

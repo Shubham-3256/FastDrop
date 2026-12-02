@@ -41,6 +41,7 @@ pub struct TransferHistoryRecord {
     pub started_at_epoch_ms: i64,
     pub finished_at_epoch_ms: Option<i64>,
     pub error_message: Option<String>,
+    pub saved_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +77,7 @@ impl LocalDatabase {
             conn: Mutex::new(conn),
         };
         db.migrate()?;
+        db.reconcile_interrupted_transfers()?;
         Ok(db)
     }
 
@@ -118,7 +120,8 @@ impl LocalDatabase {
                 summary_name TEXT NOT NULL,
                 started_at INTEGER NOT NULL,
                 finished_at INTEGER,
-                error_message TEXT
+                error_message TEXT,
+                saved_path TEXT
             );
 
             CREATE TABLE IF NOT EXISTS transfer_files (
@@ -157,6 +160,23 @@ impl LocalDatabase {
             params![now_epoch_ms()],
         )
         .map_err(|e| format!("Failed recording migration version: {e}"))?;
+
+        let has_saved_path: bool = conn
+            .prepare("PRAGMA table_info(transfers)")
+            .and_then(|mut s| {
+                let mut rows = s.query([])?;
+                while let Some(r) = rows.next()? {
+                    let name: String = r.get(1)?;
+                    if name == "saved_path" {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .unwrap_or(false);
+        if !has_saved_path {
+            let _ = conn.execute("ALTER TABLE transfers ADD COLUMN saved_path TEXT", []);
+        }
 
         Ok(())
     }
@@ -423,7 +443,7 @@ impl LocalDatabase {
         let lim = i64::try_from(limit).unwrap_or(200);
         let mut stmt = conn
             .prepare(
-                "SELECT transfer_id, direction, peer_id, peer_name, status, total_bytes, transferred_bytes, file_count, summary_name, started_at, finished_at, error_message
+                "SELECT transfer_id, direction, peer_id, peer_name, status, total_bytes, transferred_bytes, file_count, summary_name, started_at, finished_at, error_message, saved_path
                  FROM transfers ORDER BY started_at DESC LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -444,10 +464,65 @@ impl LocalDatabase {
                     started_at_epoch_ms: row.get(9)?,
                     finished_at_epoch_ms: row.get(10)?,
                     error_message: row.get(11)?,
+                    saved_path: row.get(12)?,
                 })
             })
             .map_err(|e| e.to_string())?;
         Ok(rows.flatten().collect())
+    }
+
+    /// Reconcile any interrupted non-terminal transfers left over from a closed session.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn reconcile_interrupted_transfers(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = now_epoch_ms();
+        conn.execute(
+            "UPDATE transfers
+             SET status = 'CANCELLED',
+                 finished_at = COALESCE(finished_at, ?1),
+                 error_message = COALESCE(error_message, 'Session ended before completion')
+             WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED')",
+            params![now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Persist a completed file's destination path for history open/folder actions.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn set_transfer_saved_path(
+        &self,
+        transfer_id: &str,
+        saved_path: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE transfers SET saved_path = COALESCE(saved_path, ?2) WHERE transfer_id = ?1",
+            params![transfer_id, saved_path],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Delete a single history record by transfer ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn delete_transfer_history(&self, transfer_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM transfers WHERE transfer_id = ?1",
+            params![transfer_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Clear transfer history.

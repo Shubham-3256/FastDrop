@@ -17,6 +17,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 
@@ -419,6 +420,92 @@ fn clear_transfer_history(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn delete_history_entry(state: State<'_, AppState>, transfer_id: String) -> Result<(), String> {
+    state.controller.delete_transfer_history_entry(&transfer_id)
+}
+
+#[tauri::command]
+fn open_file_path(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(String::from("File no longer exists at that location."));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "android")]
+    {
+        Err(String::from("Use Downloads folder on Android."))
+    }
+}
+
+#[tauri::command]
+fn open_containing_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let target = p.parent().unwrap_or(&p);
+    if !target.exists() {
+        return Err(String::from("Containing folder does not exist."));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if p.exists() {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", p.display()))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new("explorer")
+                .arg(target)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "android")]
+    {
+        Err(String::from("Use Downloads folder on Android."))
+    }
+}
+
+#[tauri::command]
 fn get_diagnostics(state: State<'_, AppState>) -> NetworkDiagnosticsReport {
     state.controller.diagnostics_report()
 }
@@ -606,6 +693,9 @@ pub fn run() {
             revoke_trusted_device,
             list_transfer_history,
             clear_transfer_history,
+            delete_history_entry,
+            open_file_path,
+            open_containing_folder,
             get_diagnostics,
             get_gateway_status,
             get_active_interfaces,

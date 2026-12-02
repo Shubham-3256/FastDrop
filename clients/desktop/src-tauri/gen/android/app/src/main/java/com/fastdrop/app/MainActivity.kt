@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -19,6 +20,8 @@ import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
@@ -32,8 +35,20 @@ class MainActivity : TauriActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        applySystemBarTheme(isDark = true)
         cleanupStagedCache()
         requestRuntimePermissions()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarTheme(isDark: Boolean) {
+        val barColor = if (isDark) Color.parseColor("#0A0A0A") else Color.parseColor("#FFFFFF")
+        window.statusBarColor = barColor
+        window.navigationBarColor = barColor
+        val insets = WindowInsetsControllerCompat(window, window.decorView)
+        insets.isAppearanceLightStatusBars = !isDark
+        insets.isAppearanceLightNavigationBars = !isDark
     }
 
     override fun onResume() {
@@ -256,6 +271,13 @@ class MainActivity : TauriActivity() {
         fun openWifiSettings() {
             runOnUiThread {
                 startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
+        }
+
+        @JavascriptInterface
+        fun setThemeBars(isDark: Boolean) {
+            runOnUiThread {
+                applySystemBarTheme(isDark)
             }
         }
 

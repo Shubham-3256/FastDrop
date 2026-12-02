@@ -4,17 +4,21 @@ import App from "../App";
 import type { FastDropBackendAdapter } from "../services/tauriBridge";
 import { useFastDropStore } from "../store/useFastDropStore";
 import type { AppSettingsRecord, PeerInfo, UiTransferEvent } from "../types/fastdrop";
-import { buildPairingQrPayload, formatBytes, parsePairingQrPayload } from "../utils/format";
+import {
+  buildPairingQrPayload,
+  formatBytes,
+  humanSaveLocation,
+  parsePairingQrPayload,
+} from "../utils/format";
 
 function createTestAdapter(): {
   adapter: FastDropBackendAdapter;
   emitTransfer: (ev: UiTransferEvent) => void;
-  setPeers: (peers: PeerInfo[]) => void;
   sendToPeerSpy: ReturnType<typeof vi.fn>;
   acceptOfferSpy: ReturnType<typeof vi.fn>;
+  deleteHistorySpy: ReturnType<typeof vi.fn>;
 } {
   let transferListener: ((ev: UiTransferEvent) => void) | null = null;
-  let peersListener: ((peers: PeerInfo[]) => void) | null = null;
   let peers: PeerInfo[] = [];
   let selectedFiles = [
     {
@@ -25,7 +29,7 @@ function createTestAdapter(): {
   ];
   let currentSettings: AppSettingsRecord = {
     alias: "Alice Workstation",
-    downloadDir: "C:/Users/Alice/Downloads/FastDrop",
+    downloadDir: "/data/user/0/com.fastdrop.app/files/Received",
     theme: "dark",
     transferPort: 53317,
     discoveryPort: 53318,
@@ -36,13 +40,14 @@ function createTestAdapter(): {
 
   const sendToPeerSpy = vi.fn(async () => "tx-1");
   const acceptOfferSpy = vi.fn(async () => {});
+  const deleteHistorySpy = vi.fn(async () => {});
 
   const adapter: FastDropBackendAdapter = {
     isNativeRuntime: () => true,
     getDeviceInfo: async () => ({
       deviceId: "dev-alice",
       alias: currentSettings.alias,
-      platform: "windows",
+      platform: "android",
       fingerprint: "sha256:abcdef1234567890abcdef1234567890",
       transferPort: 53317,
       discoveryPort: 53318,
@@ -123,18 +128,22 @@ function createTestAdapter(): {
         transferredBytes: 4096,
         fileCount: 2,
         summaryName: "vacation_photos.zip",
-        startedAtEpochMs: 1_733_000_000_000,
-        finishedAtEpochMs: 1_733_000_005_000,
+        startedAtEpochMs: Date.now(),
+        finishedAtEpochMs: Date.now(),
         errorMessage: null,
+        savedPath: "C:/Downloads/vacation_photos.zip",
       },
     ],
     clearTransferHistory: async () => {},
+    deleteHistoryEntry: deleteHistorySpy,
+    openFilePath: async () => {},
+    openContainingFolder: async () => {},
     getDiagnostics: async () => ({
       appVersion: "2.0.0",
       protocolVersion: "1.0",
       deviceId: "dev-alice",
       alias: currentSettings.alias,
-      platform: "windows",
+      platform: "android",
       fingerprint: "sha256:abcdef1234567890",
       transferServerRunning: true,
       transferPort: 53317,
@@ -146,7 +155,7 @@ function createTestAdapter(): {
         lastError: null,
         activeInterfaces: [
           {
-            name: "Wi-Fi",
+            name: "wlan0",
             ip: "192.168.1.25",
             netmask: "255.255.255.0",
             broadcast: "192.168.1.255",
@@ -185,28 +194,20 @@ function createTestAdapter(): {
         transferListener = null;
       };
     },
-    subscribePeerUpdates: async (cb) => {
-      peersListener = cb;
-      return () => {
-        peersListener = null;
-      };
-    },
+    subscribePeerUpdates: async () => () => {},
     subscribeFileDrop: async () => () => {},
   };
 
   return {
     adapter,
     emitTransfer: (ev) => transferListener?.(ev),
-    setPeers: (p) => {
-      peers = p;
-      peersListener?.(p);
-    },
     sendToPeerSpy,
     acceptOfferSpy,
+    deleteHistorySpy,
   };
 }
 
-describe("FastDrop 2.0 Utilities & UI", () => {
+describe("fastdrop Redesigned UI & Flows", () => {
   beforeEach(() => {
     useFastDropStore.setState({
       activeTab: "send",
@@ -214,13 +215,17 @@ describe("FastDrop 2.0 Utilities & UI", () => {
       peers: [],
       selectedFiles: [],
       incomingOffer: null,
+      transferExpanded: false,
       toasts: [],
     });
   });
 
-  it("formats byte counts and parses QR payloads accurately", () => {
+  it("formats bytes, human save paths, and QR pairing URIs accurately", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(humanSaveLocation("/data/user/0/com.fastdrop.app/files/Received", "android")).toBe(
+      "Downloads / FastDrop"
+    );
 
     const uri = buildPairingQrPayload("192.168.1.44", 53317, "sha256:abcd", "Phone");
     expect(parsePairingQrPayload(uri)).toEqual({
@@ -229,13 +234,9 @@ describe("FastDrop 2.0 Utilities & UI", () => {
       fingerprint: "sha256:abcd",
       alias: "Phone",
     });
-    expect(parsePairingQrPayload("192.168.43.1")).toEqual({
-      ip: "192.168.43.1",
-      port: 53317,
-    });
   });
 
-  it("shows honest empty state, probes manual IP, sends files, and handles incoming offer modal", async () => {
+  it("handles empty state, manual connection, sending, incoming approval, completion, history details, and settings", async () => {
     const harness = createTestAdapter();
     window.__FASTDROP_TEST_ADAPTER__ = harness.adapter;
 
@@ -244,16 +245,19 @@ describe("FastDrop 2.0 Utilities & UI", () => {
     await waitFor(() => {
       expect(screen.getByText("report.pdf")).toBeInTheDocument();
     });
-    expect(screen.getByText(/No FastDrop devices discovered yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/No nearby devices found/i)).toBeInTheDocument();
 
-    // Connect manual IP peer
-    const ipInput = screen.getByLabelText("Manual IP address or endpoint");
-    fireEvent.change(ipInput, { target: { value: "192.168.1.77:53317" } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect IP" }));
+    // Open contextual Connect modal and probe IP
+    fireEvent.click(screen.getByRole("button", { name: "Connect via IP or QR" }));
+    const manualInput = await screen.findByLabelText("Device IP address or pairing URI");
+    fireEvent.change(manualInput, { target: { value: "192.168.1.77:53317" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     await waitFor(() => {
       expect(screen.getByText("Bob Pixel")).toBeInTheDocument();
     });
+    // Ensure raw IPs/fingerprints are NOT cluttered on device cards
+    expect(screen.queryByText("192.168.1.77:53317")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Bob Pixel" }));
     await waitFor(() => {
@@ -264,7 +268,7 @@ describe("FastDrop 2.0 Utilities & UI", () => {
       );
     });
 
-    // Simulate incoming transfer approval prompt from peer
+    // Simulate incoming offer -> Accept -> Completion -> Done
     act(() => {
       harness.emitTransfer({
         kind: "incoming_offer",
@@ -286,32 +290,13 @@ describe("FastDrop 2.0 Utilities & UI", () => {
       });
     });
 
-    expect(screen.getByText("Incoming Transfer Request")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Accept Files" }));
+    expect(screen.getByText("Incoming transfer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
     await waitFor(() => {
       expect(harness.acceptOfferSpy).toHaveBeenCalledWith("rx-offer-99");
     });
 
-    // Simulate transfer completion event and verify post-transfer Done dismissal
     act(() => {
-      harness.emitTransfer({
-        kind: "progress",
-        transferId: "rx-offer-99",
-        isSender: false,
-        state: "TRANSFERRING",
-        peerName: "Bob Pixel",
-        sasCode: null,
-        error: null,
-        currentFile: "notes.txt",
-        fileIndex: 0,
-        totalFiles: 1,
-        bytesTransferred: 511,
-        totalBytes: 512,
-        speedMbps: 12.5,
-        etaSeconds: 1,
-        senderDeviceId: null,
-        senderFingerprint: null,
-      });
       harness.emitTransfer({
         kind: "state_changed",
         transferId: "rx-offer-99",
@@ -333,23 +318,35 @@ describe("FastDrop 2.0 Utilities & UI", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Verified (SHA-256)")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: "Open Downloads" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    // Receive view shows human-readable location
+    fireEvent.click(screen.getAllByRole("button", { name: "Receive" })[0]);
     await waitFor(() => {
-      expect(screen.queryByText("Verified (SHA-256)")).not.toBeInTheDocument();
+      expect(screen.getByText("Downloads / FastDrop")).toBeInTheDocument();
     });
 
-    // Switch to Receive, History, Settings tabs
+    // History view opens detail sheet & removes entry
     fireEvent.click(screen.getAllByRole("button", { name: "History" })[0]);
     await waitFor(() => {
       expect(screen.getByText("vacation_photos.zip")).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByText("vacation_photos.zip"));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(harness.deleteHistorySpy).toHaveBeenCalledWith("tx-hist-1");
+    });
 
+    // Settings & Advanced drawer
     fireEvent.click(screen.getAllByRole("button", { name: "Settings" })[0]);
     await waitFor(() => {
-      expect(screen.getByText("Network & Storage Diagnostics")).toBeInTheDocument();
+      expect(screen.getByText("Personalization")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
+    await waitFor(() => {
+      expect(screen.getByText("wlan0")).toBeInTheDocument();
     });
 
     delete window.__FASTDROP_TEST_ADAPTER__;

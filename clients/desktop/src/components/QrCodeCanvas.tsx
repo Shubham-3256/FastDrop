@@ -7,7 +7,7 @@ interface QrCodeCanvasProps {
   label?: string;
 }
 
-export function QrCodeCanvas({ value, size = 176, label }: QrCodeCanvasProps) {
+export function QrCodeCanvas({ value, size = 180, label }: QrCodeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,7 +22,7 @@ export function QrCodeCanvas({ value, size = 176, label }: QrCodeCanvasProps) {
         width: size,
         margin: 2,
         color: {
-          dark: "#0D0F14",
+          dark: "#0A0A0A",
           light: "#FFFFFF",
         },
         errorCorrectionLevel: "M",
@@ -41,7 +41,7 @@ export function QrCodeCanvas({ value, size = 176, label }: QrCodeCanvasProps) {
   if (error) {
     return (
       <div
-        className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-4 text-xs text-[var(--text-secondary)]"
+        className="flex items-center justify-center rounded-[12px] border border-[var(--border)] bg-[var(--surface-elevated)] p-4 text-[12px] text-[var(--text-secondary)]"
         style={{ width: size, height: size }}
       >
         QR unavailable
@@ -50,15 +50,14 @@ export function QrCodeCanvas({ value, size = 176, label }: QrCodeCanvasProps) {
   }
 
   return (
-    <div className="inline-flex flex-col items-center gap-2 rounded-xl bg-white p-3 shadow-sm">
+    <div className="inline-flex flex-col items-center rounded-[14px] border border-[var(--border)] bg-white p-3">
       <canvas
         ref={canvasRef}
         aria-label={label ?? "Pairing QR code"}
         width={size}
         height={size}
-        className="block rounded"
+        className="block rounded-[6px]"
       />
     </div>
   );
 }
-

@@ -15,9 +15,9 @@
 - `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1`: **PASSED** (exit 0: `fmt`, `clippy --all-targets -- -D warnings`, `cargo test --workspace`).
 - `npm test` & `npm run build` (`clients/desktop`): **PASSED** (2/2 Vitest, clean Vite build).
 - Playwright responsive audit (`320px`..`1280px`, Dark & Light themes, all 4 views): **PASSED** (zero horizontal overflow, zero console errors).
-- `target\release\fastdrop-cli.exe` (`SHA256=4BFFD6F5EB7D18B8AA84A1FDE81EBA87157D6F3E134C7E0C7B71A6F2339FF23D`) — verified `diagnostics` & `benchmark` (`50 MB in 0.175s = 285.02 MB/s`).
-- `target\release\fastdrop-desktop.exe` (`SHA256=89FC229272AEA035A6443FD3883D162626E64536F55AC5B904AD7AF88A1358C4`).
-- `clients\desktop\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` (`SHA256=1BB7E1C9A5CBAE3DD5C51AB7D3C5BC939301B42985130835A67C30C54F98E111`).
+- `target\release\fastdrop-cli.exe` (`SHA256=DAF90D8A7EAD50E2046A40049692CB7780489BF32F1E05A240C89FD9652FA258`) — verified `diagnostics` & `benchmark` (`50 MB in 0.175s = 285.02 MB/s`).
+- `target\release\fastdrop-desktop.exe` (`SHA256=D7E1D64B39AED6298237AC0C44273E0EEBA92F1BFCC74BC0752B122735D41709`).
+- `clients\desktop\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` (`SHA256=3341E23B437A7055190F31F391E838EB91598A153E5342BBE8481F6CBFB3425D`).
 
 ## 3. Remaining External Verification
 - Install `app-universal-debug.apk` on a physical Android device over USB/Wi-Fi (`adb install`) and run the two-device verification checklist in `docs/PLATFORM_COMPATIBILITY.md` alongside `fastdrop-desktop.exe`.

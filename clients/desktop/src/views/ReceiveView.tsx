@@ -1,252 +1,216 @@
 import { useState } from "react";
-import { Check, Copy, FolderOpen, Globe, Radio, Shield } from "lucide-react";
+import {
+  ArrowDownLeft,
+  Check,
+  Copy,
+  FolderOpen,
+  Globe,
+  ScanLine,
+  ShieldCheck,
+} from "lucide-react";
 import { QrCodeCanvas } from "../components/QrCodeCanvas";
+import { Button } from "../components/ui/Button";
+import { SheetOrDialog } from "../components/ui/SheetOrDialog";
+import { StatusBadge, ToggleSwitch } from "../components/ui/StateBlocks";
 import { useFastDropStore } from "../store/useFastDropStore";
-import { buildPairingQrPayload, shortFingerprint } from "../utils/format";
+import { buildPairingQrPayload, humanSaveLocation } from "../utils/format";
 
 export function ReceiveView() {
   const deviceInfo = useFastDropStore((s) => s.deviceInfo);
   const settings = useFastDropStore((s) => s.settings);
   const gateway = useFastDropStore((s) => s.gateway);
+  const diagnostics = useFastDropStore((s) => s.diagnostics);
   const updateSettings = useFastDropStore((s) => s.updateSettings);
   const openDownloadFolder = useFastDropStore((s) => s.openDownloadFolder);
   const pushToast = useFastDropStore((s) => s.pushToast);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const copyText = async (key: string, val: string) => {
+  const [qrOpen, setQrOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const isDiscoverable = Boolean(
+    deviceInfo?.primaryIp && (diagnostics ? diagnostics.transferServerRunning : true)
+  );
+
+  const pairingPayload = deviceInfo?.primaryIp
+    ? buildPairingQrPayload(
+        deviceInfo.primaryIp,
+        deviceInfo.transferPort,
+        deviceInfo.fingerprint,
+        deviceInfo.alias
+      )
+    : null;
+
+  const saveLabel = humanSaveLocation(deviceInfo?.downloadDir, deviceInfo?.platform);
+
+  const copyGatewayUrl = async (val: string) => {
     try {
       await navigator.clipboard.writeText(val);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
       pushToast("info", val);
     }
   };
 
-  const pairingPayload =
-    deviceInfo?.primaryIp
-      ? buildPairingQrPayload(
-          deviceInfo.primaryIp,
-          deviceInfo.transferPort,
-          deviceInfo.fingerprint,
-          deviceInfo.alias
-        )
-      : null;
-
-  const toggleBrowserGateway = () => {
-    if (!settings) return;
-    void updateSettings({
-      ...settings,
-      browserGatewayEnabled: !settings.browserGatewayEnabled,
-    });
-  };
-
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Receive Files
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Ready to receive encrypted HTTPS transfers on your local network or hotspot.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void openDownloadFolder()}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--primary)]"
-        >
-          <FolderOpen className="h-4 w-4 text-[var(--primary)]" />
-          <span>Open Save Folder</span>
-        </button>
+    <div className="space-y-8">
+      {/* Page Header */}
+      <div>
+        <h1 className="text-[28px] font-bold tracking-tight leading-tight text-[var(--text-primary)] md:text-[34px]">
+          Receive files
+        </h1>
+        <p className="mt-1.5 text-[15px] text-[var(--text-secondary)]">
+          Keep this screen open so nearby devices can find and send files to you.
+        </p>
       </div>
 
-      {/* Main Identity + Pairing QR Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 lg:col-span-2">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--success)]/15 text-[var(--success)]">
-                <Radio className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-base font-semibold text-[var(--text-primary)]">
-                  {deviceInfo?.alias ?? "FastDrop Device"}
-                </div>
-                <div className="text-xs text-[var(--text-secondary)]">
-                  {deviceInfo?.primaryIp
-                    ? deviceInfo.isHotspot
-                      ? `Hotspot Active (${deviceInfo.hotspotType ?? "Local AP"})`
-                      : "Visible to devices on same LAN / Wi-Fi"
-                    : "No active LAN network detected"}
-                </div>
-              </div>
+      {/* Calm Primary Availability Section */}
+      <section className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] p-6">
+        <div className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-4">
+            <div className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-elevated)]">
+              <ArrowDownLeft className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
+              {isDiscoverable && (
+                <span
+                  aria-hidden="true"
+                  className="animate-lime-pulse absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-[var(--surface)] bg-[var(--accent)]"
+                />
+              )}
             </div>
 
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-primary)]">
-              <Shield className="h-3.5 w-3.5 text-[var(--accent)]" />
-              {settings?.requiresApproval ? "Manual Approval" : "Auto-Accept"}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-[18px] font-semibold text-[var(--text-primary)]">
+                  {isDiscoverable ? "Ready to receive" : "Unavailable offline"}
+                </span>
+                <StatusBadge tone={isDiscoverable ? "accent" : "neutral"}>
+                  {isDiscoverable ? "Discoverable" : "No network"}
+                </StatusBadge>
+              </div>
+              <p className="mt-1 truncate text-[14px] text-[var(--text-secondary)]">
+                Visible as <strong className="text-[var(--text-primary)]">{deviceInfo?.alias ?? "This device"}</strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex w-full flex-wrap gap-2.5 sm:w-auto">
+            <Button
+              variant="primary"
+              size="md"
+              disabled={!pairingPayload}
+              onClick={() => setQrOpen(true)}
+            >
+              <ScanLine className="h-4 w-4" strokeWidth={1.75} />
+              <span>Pairing QR</span>
+            </Button>
+            <Button variant="secondary" size="md" onClick={() => void openDownloadFolder()}>
+              <FolderOpen className="h-4 w-4" strokeWidth={1.75} />
+              <span>Downloads</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Clean Flat Details Divider Rows */}
+        <div className="mt-6 divide-y divide-[var(--border)] border-t border-[var(--border)] text-[14px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+            <span className="text-[var(--text-secondary)]">Save location</span>
+            <span className="font-medium text-[var(--text-primary)]">{saveLabel}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+            <span className="flex items-center gap-2 text-[var(--text-secondary)]">
+              <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
+              <span>Incoming approval</span>
+            </span>
+            <span className="font-medium text-[var(--text-primary)]">
+              {settings?.requiresApproval ? "Ask before saving" : "Auto-accept enabled"}
             </span>
           </div>
-
-          <dl className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border)] bg-[var(--background)] p-4 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="text-xs text-[var(--text-secondary)]">Endpoint Address</dt>
-              <dd className="mt-1 flex items-center gap-2 font-mono text-xs text-[var(--text-primary)]">
-                <span className="truncate">
-                  {deviceInfo?.primaryIp
-                    ? `${deviceInfo.primaryIp}:${deviceInfo.transferPort}`
-                    : "Unavailable"}
-                </span>
-                {deviceInfo?.primaryIp && (
-                  <button
-                    type="button"
-                    aria-label="Copy endpoint address"
-                    onClick={() =>
-                      void copyText(
-                        "addr",
-                        `${deviceInfo.primaryIp}:${deviceInfo.transferPort}`
-                      )
-                    }
-                    className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--primary)]"
-                  >
-                    {copiedKey === "addr" ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-              </dd>
-            </div>
-
-            <div>
-              <dt className="text-xs text-[var(--text-secondary)]">TLS Fingerprint</dt>
-              <dd className="mt-1 flex items-center gap-2 font-mono text-xs text-[var(--accent)]">
-                <span className="truncate">
-                  {deviceInfo ? shortFingerprint(deviceInfo.fingerprint) : "--"}
-                </span>
-                {deviceInfo && (
-                  <button
-                    type="button"
-                    aria-label="Copy full TLS fingerprint"
-                    onClick={() => void copyText("fp", deviceInfo.fingerprint)}
-                    className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--primary)]"
-                  >
-                    {copiedKey === "fp" ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-              </dd>
-            </div>
-
-            <div className="sm:col-span-2">
-              <dt className="text-xs text-[var(--text-secondary)]">Save Location</dt>
-              <dd className="mt-1 truncate text-xs font-medium text-[var(--text-primary)]">
-                {deviceInfo?.downloadDir || "Default system downloads directory"}
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        {/* Pairing QR Card */}
-        <section className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 text-center">
-          <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            Fast Pair QR
-          </div>
-          {pairingPayload ? (
-            <>
-              <QrCodeCanvas value={pairingPayload} size={156} label="Device pairing QR code" />
-              <p className="mt-3 text-xs text-[var(--text-secondary)]">
-                Scan from another FastDrop device to connect directly by TLS fingerprint.
-              </p>
-            </>
-          ) : (
-            <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-xs text-[var(--text-secondary)]">
-              Connect to Wi-Fi or enable Hotspot to generate a local pairing QR code.
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* Optional Browser Sharing Gateway */}
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-elevated)] text-[var(--accent)]">
-              <Globe className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                Browser Sharing Portal (Optional)
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Let devices without the FastDrop app send or download queued files via a token-protected web portal.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={Boolean(settings?.browserGatewayEnabled)}
-            onClick={toggleBrowserGateway}
-            className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-              settings?.browserGatewayEnabled
-                ? "bg-[var(--primary)] text-white"
-                : "border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text-primary)]"
-            }`}
-          >
-            {settings?.browserGatewayEnabled ? "Portal Enabled" : "Enable Portal"}
-          </button>
         </div>
+      </section>
+
+      {/* Optional Browser Sharing Entry Point */}
+      <section className="border-t border-[var(--border)] pt-6">
+        <div className="flex items-center gap-2 text-[18px] font-semibold text-[var(--text-primary)]">
+          <Globe className="h-5 w-5" strokeWidth={1.75} />
+          <h2>Browser sharing</h2>
+        </div>
+        <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
+          Share or receive files with any device that does not have fastdrop installed.
+        </p>
+
+        {settings && (
+          <div className="mt-3">
+            <ToggleSwitch
+              id="receive-browser-portal-toggle"
+              checked={settings.browserGatewayEnabled}
+              onChange={(checked) =>
+                void updateSettings({ ...settings, browserGatewayEnabled: checked })
+              }
+              label="Enable local web portal"
+              description="Protected with a temporary single-session access token."
+            />
+          </div>
+        )}
 
         {settings?.browserGatewayEnabled && gateway && (
-          <div className="mt-4 flex flex-col items-start justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--background)] p-4 sm:flex-row sm:items-center">
-            <div className="min-w-0 space-y-1.5 text-xs">
-              <div className="text-[var(--text-secondary)]">Portal URL</div>
-              <div className="flex items-center gap-2 font-mono text-[var(--text-primary)]">
+          <div className="mt-4 flex flex-col items-start justify-between gap-4 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center">
+            <div className="min-w-0 space-y-1.5 text-[13px]">
+              <div className="text-[var(--text-secondary)]">Portal address</div>
+              <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
                 <span className="truncate">
-                  {gateway.url ?? `http://<local-ip>:${gateway.port}/?token=${gateway.token}`}
+                  {gateway.url ?? "Connect to Wi-Fi to generate portal link"}
                 </span>
                 {gateway.url && (
                   <button
                     type="button"
                     aria-label="Copy browser portal URL"
-                    onClick={() => void copyText("gw", gateway.url ?? "")}
-                    className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--primary)]"
+                    onClick={() => void copyGatewayUrl(gateway.url ?? "")}
+                    className="rounded-[6px] p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
-                    {copiedKey === "gw" ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                    {copied ? (
+                      <Check className="h-4 w-4" strokeWidth={1.75} />
                     ) : (
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-4 w-4" strokeWidth={1.75} />
                     )}
                   </button>
                 )}
               </div>
-              <div>
-                Access Token:{" "}
-                <code className="rounded bg-[var(--surface-elevated)] px-2 py-0.5 font-mono font-semibold text-[var(--accent)]">
+              <div className="text-[var(--text-secondary)]">
+                Access code:{" "}
+                <span className="tabular-nums font-semibold text-[var(--text-primary)]">
                   {gateway.token}
-                </code>
+                </span>
               </div>
-              {gateway.lastError && (
-                <div className="text-[var(--error)]">{gateway.lastError}</div>
-              )}
             </div>
 
             {gateway.url && (
-              <QrCodeCanvas value={gateway.url} size={120} label="Browser gateway QR code" />
+              <QrCodeCanvas value={gateway.url} size={112} label="Browser sharing QR code" />
             )}
           </div>
         )}
       </section>
+
+      <SheetOrDialog
+        open={qrOpen}
+        onClose={() => setQrOpen(false)}
+        title="Pairing QR"
+        subtitle="Scan from another fastdrop device to connect instantly."
+      >
+        <div className="flex flex-col items-center space-y-4 text-center">
+          {pairingPayload ? (
+            <>
+              <QrCodeCanvas value={pairingPayload} size={200} label="Device pairing QR code" />
+              <div className="text-[14px] text-[var(--text-secondary)]">
+                Device: <strong className="text-[var(--text-primary)]">{deviceInfo?.alias}</strong>
+              </div>
+            </>
+          ) : (
+            <p className="py-6 text-[14px] text-[var(--text-secondary)]">
+              Connect to Wi-Fi or turn on a hotspot first.
+            </p>
+          )}
+        </div>
+      </SheetOrDialog>
     </div>
   );
 }
-

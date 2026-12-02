@@ -269,6 +269,7 @@ impl FastDropController {
         let metrics = self.metrics.clone();
 
         self.rt_handle.spawn(async move {
+            let mut meta_map: HashMap<String, (String, u64, u32)> = HashMap::new();
             while let Ok(ev) = rx.recv().await {
                 match ev {
                     TransferEvent::StateChanged {
@@ -279,6 +280,8 @@ impl FastDropController {
                         sas_code,
                         error,
                     } => {
+                        let (mut total, mut xfer, mut files, mut summary) =
+                            (0, 0, 1, String::new());
                         if let Ok(mut s) = snap_arc.lock() {
                             s.transfer_id = Some(transfer_id.clone());
                             s.is_sender = is_sender;
@@ -292,11 +295,32 @@ impl FastDropController {
                                 s.eta_seconds = 0;
                             }
                             s.error_message.clone_from(&error);
+                            total = s.total_bytes;
+                            xfer = s.bytes_transferred;
+                            files = s.total_files.max(1);
+                            summary.clone_from(&s.current_file);
+                        }
+                        if let Some((m_name, m_total, m_files)) = meta_map.get(&transfer_id) {
+                            if summary.is_empty() {
+                                summary.clone_from(m_name);
+                            }
+                            if total == 0 {
+                                total = *m_total;
+                            }
+                            files = files.max(*m_files);
+                        }
+                        if state == TransferState::Completed {
+                            xfer = total.max(xfer);
+                        }
+                        if summary.is_empty() {
+                            summary = if files > 1 {
+                                format!("{files} files")
+                            } else {
+                                String::from("Transfer")
+                            };
                         }
                         if state.is_terminal() {
-                            let (total, xfer, files) = snap_arc.lock().map_or((0, 0, 1), |s| {
-                                (s.total_bytes, s.bytes_transferred, s.total_files.max(1))
-                            });
+                            meta_map.remove(&transfer_id);
                             let _ = db_arc.upsert_transfer_history(
                                 &transfer_id,
                                 if is_sender { "sent" } else { "received" },
@@ -306,7 +330,7 @@ impl FastDropController {
                                 total,
                                 xfer,
                                 files,
-                                &peer_name,
+                                &summary,
                                 error.as_deref(),
                             );
                         }
@@ -323,13 +347,23 @@ impl FastDropController {
                         let first_name = files
                             .first()
                             .map_or_else(String::new, |f| f.relative_path.clone());
+                        let summary_label = if file_count > 1 {
+                            format!("{first_name} (+{} more)", file_count - 1)
+                        } else {
+                            first_name.clone()
+                        };
+                        let fc = u32::try_from(file_count).unwrap_or(1);
+                        meta_map.insert(
+                            transfer_id.clone(),
+                            (summary_label.clone(), total_bytes, fc),
+                        );
                         if let Ok(mut s) = snap_arc.lock() {
                             s.transfer_id = Some(transfer_id.clone());
                             s.is_sender = false;
                             s.state = TransferState::AwaitingAcceptance;
                             s.total_bytes = total_bytes;
                             s.bytes_transferred = 0;
-                            s.total_files = u32::try_from(file_count).unwrap_or(0);
+                            s.total_files = fc;
                             s.current_file.clone_from(&first_name);
                             s.remote_peer_name = Some(sender_alias.clone());
                             s.error_message = None;
@@ -342,8 +376,8 @@ impl FastDropController {
                             TransferState::AwaitingAcceptance,
                             total_bytes,
                             0,
-                            u32::try_from(file_count).unwrap_or(0),
-                            &first_name,
+                            fc,
+                            &summary_label,
                             None,
                         );
                     }
@@ -358,24 +392,42 @@ impl FastDropController {
                         speed_bytes_per_sec,
                         eta_seconds,
                     } => {
+                        let fc = u32::try_from(total_files).unwrap_or(1);
+                        meta_map.entry(transfer_id.clone()).or_insert_with(|| {
+                            let label = if total_files > 1 {
+                                format!("{current_file} (+{} more)", total_files - 1)
+                            } else {
+                                current_file.clone()
+                            };
+                            (label, total_bytes, fc)
+                        });
                         if let Ok(mut s) = snap_arc.lock() {
-                            s.transfer_id = Some(transfer_id);
-                            s.is_sender = is_sender;
-                            s.state = TransferState::Transferring;
-                            s.current_file = current_file;
-                            s.file_index = u32::try_from(file_index).unwrap_or(0);
-                            s.total_files = u32::try_from(total_files).unwrap_or(0);
-                            s.bytes_transferred = bytes_transferred;
-                            s.total_bytes = total_bytes;
-                            s.speed_mbps = speed_bytes_per_sec / (1024.0 * 1024.0);
-                            s.eta_seconds = eta_seconds;
+                            let already_done = s.transfer_id.as_deref() == Some(&transfer_id)
+                                && s.state.is_terminal();
+                            if !already_done {
+                                s.transfer_id = Some(transfer_id);
+                                s.is_sender = is_sender;
+                                s.state = TransferState::Transferring;
+                                s.current_file = current_file;
+                                s.file_index = u32::try_from(file_index).unwrap_or(0);
+                                s.total_files = fc;
+                                s.bytes_transferred = bytes_transferred;
+                                s.total_bytes = total_bytes;
+                                s.speed_mbps = speed_bytes_per_sec / (1024.0 * 1024.0);
+                                s.eta_seconds = eta_seconds;
+                            }
                         }
                     }
                     TransferEvent::FileCompleted {
+                        transfer_id,
                         relative_path,
                         size_bytes,
+                        saved_path,
                         ..
                     } => {
+                        if let Some(sp) = saved_path.as_deref() {
+                            let _ = db_arc.set_transfer_saved_path(&transfer_id, sp);
+                        }
                         metrics.log_event(
                             LogLevel::Info,
                             "TRANSFER",
@@ -888,6 +940,15 @@ impl FastDropController {
     /// Returns error string on SQLite failure.
     pub fn clear_transfer_history(&self) -> Result<(), String> {
         self.db.clear_transfer_history()
+    }
+
+    /// Delete one transfer history entry by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns error string on SQLite failure.
+    pub fn delete_transfer_history_entry(&self, transfer_id: &str) -> Result<(), String> {
+        self.db.delete_transfer_history(transfer_id)
     }
 
     /// Build real-time network, storage, and service diagnostics report.

@@ -57,6 +57,36 @@ export function deviceTypeLabel(platform: DeviceType): string {
   }
 }
 
+export function humanSaveLocation(rawPath: string | undefined | null, platform?: DeviceType): string {
+  if (!rawPath || !rawPath.trim()) {
+    return "Downloads / FastDrop";
+  }
+  if (platform === "android" || rawPath.includes("/data/user/") || rawPath.includes("/data/data/")) {
+    return "Downloads / FastDrop";
+  }
+  const normalized = rawPath.replace(/\\/g, "/");
+  const match = normalized.match(/\/(Downloads(?:\/.*)?)$/i);
+  if (match) {
+    return match[1].replace(/\//g, " / ");
+  }
+  return rawPath;
+}
+
+export function formatHistoryDateGroup(epochMs: number): string {
+  if (!epochMs) return "Earlier";
+  const d = new Date(epochMs);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86_400_000;
+  if (epochMs >= todayStart) return "Today";
+  if (epochMs >= yesterdayStart) return "Yesterday";
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+  });
+}
+
 export function buildPairingQrPayload(
   ip: string,
   port: number,

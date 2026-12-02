@@ -128,6 +128,7 @@ export interface TransferHistoryRecord {
   startedAtEpochMs: number;
   finishedAtEpochMs: number | null;
   errorMessage: string | null;
+  savedPath?: string | null;
 }
 
 export interface NetworkInterfaceInfo {
