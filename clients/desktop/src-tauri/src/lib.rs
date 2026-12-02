@@ -95,6 +95,7 @@ fn update_settings(
     requires_approval: bool,
     duplicate_policy: DuplicatePolicy,
     browser_gateway_enabled: bool,
+    transfer_protocol: Option<fastdrop_protocol::TransferProtocolMode>,
 ) -> Result<AppSettingsRecord, String> {
     let next = AppSettingsRecord {
         alias,
@@ -105,6 +106,7 @@ fn update_settings(
         requires_approval,
         duplicate_policy,
         browser_gateway_enabled,
+        transfer_protocol: transfer_protocol.unwrap_or_default(),
     };
     state.controller.update_settings(next.clone())?;
     Ok(next)

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use fastdrop_protocol::{DeviceType, DuplicatePolicy, TransferState};
+use fastdrop_protocol::{DeviceType, DuplicatePolicy, TransferProtocolMode, TransferState};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -55,6 +55,8 @@ pub struct AppSettingsRecord {
     pub requires_approval: bool,
     pub duplicate_policy: DuplicatePolicy,
     pub browser_gateway_enabled: bool,
+    #[serde(default)]
+    pub transfer_protocol: TransferProtocolMode,
 }
 
 pub struct LocalDatabase {
@@ -265,6 +267,13 @@ impl LocalDatabase {
         if let Some(v) = map.get("browser_gateway_enabled") {
             cfg.browser_gateway_enabled = v == "true";
         }
+        if let Some(v) = map.get("transfer_protocol") {
+            cfg.transfer_protocol = match v.as_str() {
+                "parallel_tcp" => TransferProtocolMode::ParallelTcp,
+                "quic" => TransferProtocolMode::Quic,
+                _ => TransferProtocolMode::Auto,
+            };
+        }
         Ok(cfg)
     }
 
@@ -299,6 +308,14 @@ impl LocalDatabase {
                     "true"
                 } else {
                     "false"
+                },
+            ),
+            (
+                "transfer_protocol",
+                match cfg.transfer_protocol {
+                    TransferProtocolMode::Auto => "auto",
+                    TransferProtocolMode::ParallelTcp => "parallel_tcp",
+                    TransferProtocolMode::Quic => "quic",
                 },
             ),
         ];
@@ -542,7 +559,7 @@ impl LocalDatabase {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::{AppSettingsRecord, LocalDatabase, TrustedDeviceRecord};
-    use fastdrop_protocol::{DeviceType, DuplicatePolicy, TransferState};
+    use fastdrop_protocol::{DeviceType, DuplicatePolicy, TransferProtocolMode, TransferState};
     use std::fs;
 
     #[test]
@@ -569,6 +586,7 @@ mod tests {
             requires_approval: true,
             duplicate_policy: DuplicatePolicy::KeepBoth,
             browser_gateway_enabled: false,
+            transfer_protocol: TransferProtocolMode::Auto,
         };
         cfg.alias = "Updated PC".to_string();
         db.save_settings(&cfg).expect("save settings");

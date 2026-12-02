@@ -237,6 +237,35 @@ export function SettingsView() {
             <option value="skip">Skip</option>
           </select>
         </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+          <div>
+            <label
+              htmlFor="setting-protocol"
+              className="block text-[14px] font-medium text-[var(--text-primary)]"
+            >
+              Transfer protocol
+            </label>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Automatic selects the fastest reliable transport with TCP fallback.
+            </p>
+          </div>
+          <select
+            id="setting-protocol"
+            value={draft.transferProtocol ?? "auto"}
+            onChange={(e) =>
+              void saveDraft({
+                ...draft,
+                transferProtocol: e.target.value as "auto" | "parallel_tcp" | "quic",
+              })
+            }
+            className="rounded-[9px] border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-[14px] text-[var(--text-primary)]"
+          >
+            <option value="auto">Automatic (Recommended)</option>
+            <option value="parallel_tcp">Parallel TCP</option>
+            <option value="quic">QUIC</option>
+          </select>
+        </div>
       </section>
 
       {/* 3. Network & Privacy */}

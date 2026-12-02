@@ -45,6 +45,7 @@ export interface AppSettingsRecord {
   requiresApproval: boolean;
   duplicatePolicy: DuplicatePolicy;
   browserGatewayEnabled: boolean;
+  transferProtocol?: "auto" | "parallel_tcp" | "quic";
 }
 
 export interface SelectedFileDto {

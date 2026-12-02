@@ -2,6 +2,7 @@
 #![doc = "`FastDrop` 2.0 unified HTTPS-over-TCP transfer server (Axum + Rustls) and streaming client (Reqwest + Rustls)."]
 
 pub mod gateway;
+pub use fastdrop_transport_quic::QuicTransportCapabilities;
 pub use gateway::{BrowserGatewayServer, BrowserGatewayStatus, GatewaySharedFile};
 
 use axum::body::Body;

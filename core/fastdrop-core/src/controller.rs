@@ -9,8 +9,8 @@ use fastdrop_discovery::{
 };
 use fastdrop_observability::{init_tracing, LogEntry, LogLevel, MetricsCollector};
 use fastdrop_protocol::{
-    DeviceInfoDto, DeviceType, DuplicatePolicy, TransferState, DEFAULT_DISCOVERY_PORT,
-    DEFAULT_MULTICAST_ADDR, DEFAULT_TRANSFER_PORT, PROTOCOL_VERSION,
+    DeviceInfoDto, DeviceType, DuplicatePolicy, TransferProtocolMode, TransferState,
+    DEFAULT_DISCOVERY_PORT, DEFAULT_MULTICAST_ADDR, DEFAULT_TRANSFER_PORT, PROTOCOL_VERSION,
 };
 use fastdrop_storage::available_space_bytes;
 use fastdrop_transfer::{
@@ -183,6 +183,7 @@ impl FastDropController {
             requires_approval: true,
             duplicate_policy: DuplicatePolicy::KeepBoth,
             browser_gateway_enabled: false,
+            transfer_protocol: TransferProtocolMode::Auto,
         };
         let settings = db.load_settings(&defaults)?;
 
@@ -958,6 +959,7 @@ impl FastDropController {
                 requires_approval: true,
                 duplicate_policy: DuplicatePolicy::KeepBoth,
                 browser_gateway_enabled: false,
+                transfer_protocol: TransferProtocolMode::Auto,
             },
             |g| g.clone(),
         )
