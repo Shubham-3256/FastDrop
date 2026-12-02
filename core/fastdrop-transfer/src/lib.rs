@@ -1386,9 +1386,11 @@ pub async fn send_files_to_peer(
     let tls_cfg = build_pinned_client_tls_config(expected_fingerprint.clone());
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls_cfg)
+        .http1_only()
+        .tcp_nodelay(true)
         .connect_timeout(Duration::from_secs(5))
         .tcp_keepalive(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(45))
+        .read_timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("Failed creating pinned HTTPS client: {e}"))?;
 
@@ -1651,7 +1653,7 @@ pub async fn send_files_to_peer(
             let rel_clone = file_spec.relative_path.clone();
             let file_size_bytes = file_spec.size_bytes;
 
-            let reader_stream = ReaderStream::with_capacity(disk_file, DEFAULT_STREAM_CHUNK_BYTES);
+            let reader_stream = ReaderStream::with_capacity(disk_file, 1024 * 1024);
             let mut last_emit = Instant::now();
 
             let monitored_stream = reader_stream.map(move |chunk_res| {
