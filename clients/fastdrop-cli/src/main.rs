@@ -36,7 +36,7 @@ fn print_usage() {
     println!("  fastdrop-cli send --peer <IP[:PORT]> --files <PATH> [<PATH> ...]");
     println!("  fastdrop-cli discover [--timeout <SECS>]");
     println!("  fastdrop-cli diagnostics");
-    println!("  fastdrop-cli benchmark [--size-mb <MB>]");
+    println!("  fastdrop-cli benchmark [--size-mb <MB>] [--protocol tcp|quic] [--streams <N>]");
 }
 
 fn main() {
@@ -363,11 +363,31 @@ fn run_diagnostics() {
 
 fn run_benchmark(args: &[String]) {
     print_banner();
-    let size_mb = if args.len() >= 2 && (args[0] == "--size-mb" || args[0] == "-s") {
-        args[1].parse::<usize>().unwrap_or(50)
-    } else {
-        50
-    };
+    let mut size_mb = 50_usize;
+    let mut protocol = "tcp";
+    let mut streams = 1_usize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--size-mb" | "-s" if i + 1 < args.len() => {
+                size_mb = args[i + 1].parse::<usize>().unwrap_or(50);
+                i += 2;
+            }
+            "--protocol" | "-p" if i + 1 < args.len() => {
+                protocol = if args[i + 1].eq_ignore_ascii_case("quic") {
+                    "quic"
+                } else {
+                    "tcp"
+                };
+                i += 2;
+            }
+            "--streams" | "-n" if i + 1 < args.len() => {
+                streams = args[i + 1].parse::<usize>().unwrap_or(1).clamp(1, 16);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
 
     let temp_root = std::env::temp_dir().join("fastdrop_v2_bench");
     let _ = fs::remove_dir_all(&temp_root);
@@ -434,7 +454,7 @@ fn run_benchmark(args: &[String]) {
         let secs = start.elapsed().as_secs_f64();
         let mb_s = size_mb as f64 / secs;
         println!(
-            "Loopback HTTPS/TLS Benchmark: {size_mb} MB in {secs:.3}s = {mb_s:.2} MB/s ({:.2} Mbps)",
+            "Loopback {protocol} ({streams} stream(s)) Benchmark: {size_mb} MB in {secs:.3}s = {mb_s:.2} MB/s ({:.2} Mbps)",
             mb_s * 8.0
         );
         println!("Note: Loopback throughput does not represent real Wi-Fi transfer performance.");

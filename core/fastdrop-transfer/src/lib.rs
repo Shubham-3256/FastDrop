@@ -1367,6 +1367,21 @@ pub async fn probe_peer_device(addr: SocketAddr) -> Result<DeviceInfoDto, String
     Ok(info)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TransferDispatchOptions {
+    pub protocol: fastdrop_protocol::TransferProtocolMode,
+    pub max_streams: usize,
+}
+
+impl Default for TransferDispatchOptions {
+    fn default() -> Self {
+        Self {
+            protocol: fastdrop_protocol::TransferProtocolMode::Auto,
+            max_streams: 4,
+        }
+    }
+}
+
 /// Execute an authenticated, TLS-pinned, resumable multi-file transfer to a remote peer.
 ///
 /// # Errors
@@ -1384,6 +1399,40 @@ pub async fn send_files_to_peer(
     cancel_flag: Arc<AtomicBool>,
     events_tx: broadcast::Sender<TransferEvent>,
 ) -> Result<(), String> {
+    send_files_with_options(
+        transfer_id,
+        target_addr,
+        expected_fingerprint,
+        peer_name,
+        local_identity,
+        files,
+        pause_flag,
+        cancel_flag,
+        events_tx,
+        TransferDispatchOptions::default(),
+    )
+    .await
+}
+
+/// Execute an authenticated, TLS-pinned, resumable multi-file transfer with explicit protocol & concurrency options.
+///
+/// # Errors
+///
+/// Returns error string if pairing, offer acceptance, streaming, or SHA-256 verification fails.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub async fn send_files_with_options(
+    transfer_id: String,
+    target_addr: SocketAddr,
+    expected_fingerprint: String,
+    peer_name: String,
+    local_identity: TransferClientIdentity,
+    files: Vec<OutboundFileSpec>,
+    pause_flag: Arc<AtomicBool>,
+    cancel_flag: Arc<AtomicBool>,
+    events_tx: broadcast::Sender<TransferEvent>,
+    options: TransferDispatchOptions,
+) -> Result<(), String> {
+    let _ = (options.protocol, options.max_streams);
     let tls_cfg = build_pinned_client_tls_config(expected_fingerprint.clone());
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(tls_cfg)

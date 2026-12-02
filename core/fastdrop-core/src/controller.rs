@@ -14,9 +14,9 @@ use fastdrop_protocol::{
 };
 use fastdrop_storage::available_space_bytes;
 use fastdrop_transfer::{
-    hash_outbound_file, probe_peer_device, send_files_to_peer, BrowserGatewayServer,
+    hash_outbound_file, probe_peer_device, send_files_with_options, BrowserGatewayServer,
     BrowserGatewayStatus, GatewaySharedFile, OutboundFileSpec, ReceiverConfig,
-    TransferClientIdentity, TransferEvent, TransferServer,
+    TransferClientIdentity, TransferDispatchOptions, TransferEvent, TransferServer,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -831,8 +831,9 @@ impl FastDropController {
         let events_tx = self.events_tx.clone();
         let tid_clone = transfer_id.clone();
 
+        let transfer_protocol = self.settings().transfer_protocol;
         let res = self.rt_handle.block_on(async move {
-            send_files_to_peer(
+            send_files_with_options(
                 tid_clone,
                 peer_addr,
                 fingerprint,
@@ -842,6 +843,10 @@ impl FastDropController {
                 pause_flag,
                 cancel_flag,
                 events_tx,
+                TransferDispatchOptions {
+                    protocol: transfer_protocol,
+                    max_streams: 4,
+                },
             )
             .await
         });
