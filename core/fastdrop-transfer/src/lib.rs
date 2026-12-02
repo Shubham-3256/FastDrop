@@ -1564,6 +1564,7 @@ pub async fn send_files_to_peer(
         }
 
         let mut current_offset = 0_u64;
+        let mut retry_count = 0_u32;
 
         'file_attempt: loop {
             if cancel_flag.load(Ordering::SeqCst) {
@@ -1788,6 +1789,58 @@ pub async fn send_files_to_peer(
                         );
                         return Err(String::from("Transfer cancelled"));
                     }
+                    if retry_count < 8 {
+                        retry_count = retry_count.saturating_add(1);
+                        let delay_secs = (1_u64 << retry_count.saturating_sub(1).min(4)).min(15);
+                        emit_state(
+                            TransferState::Connecting,
+                            None,
+                            Some(format!(
+                                "Connection interrupted on {}. Reconnecting automatically ({retry_count}/8)...",
+                                file_spec.relative_path
+                            )),
+                        );
+                        for _ in 0..(delay_secs * 4) {
+                            if cancel_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        if cancel_flag.load(Ordering::SeqCst) {
+                            continue 'file_attempt;
+                        }
+                        let resume_req = ResumeRequest {
+                            files: vec![fastdrop_protocol::ResumeFileRequest {
+                                file_id: file_spec.file_id.clone(),
+                                size_bytes: file_spec.size_bytes,
+                                sha256: file_spec.sha256.clone(),
+                            }],
+                        };
+                        if let Ok(r_resp) = client
+                            .post(format!("{base_url}/v1/transfer/{transfer_id}/resume"))
+                            .bearer_auth(&pair_data.session_token)
+                            .json(&resume_req)
+                            .send()
+                            .await
+                        {
+                            if let Ok(r_data) = r_resp.json::<ResumeResponse>().await {
+                                if let Some(cp) = r_data
+                                    .checkpoints
+                                    .iter()
+                                    .find(|c| c.file_id == file_spec.file_id)
+                                {
+                                    if cp.completed {
+                                        prior_bytes =
+                                            prior_bytes.saturating_add(file_spec.size_bytes);
+                                        break 'file_attempt;
+                                    }
+                                    current_offset = cp.verified_offset;
+                                }
+                            }
+                        }
+                        emit_state(TransferState::Transferring, None, None);
+                        continue 'file_attempt;
+                    }
                     let msg = format!("Network stream error on {}: {e}", file_spec.relative_path);
                     emit_state(TransferState::Failed, None, Some(msg.clone()));
                     return Err(msg);
@@ -1809,7 +1862,7 @@ pub async fn hash_outbound_file(path: &std::path::Path) -> Result<(u64, String),
     let meta = tokio::fs::metadata(path).await?;
     let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0_u8; 65_536];
+    let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         use tokio::io::AsyncReadExt;
         let n = file.read(&mut buf).await?;
