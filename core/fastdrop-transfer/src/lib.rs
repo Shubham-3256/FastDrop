@@ -1440,7 +1440,7 @@ pub async fn send_files_with_options(
         .tcp_nodelay(true)
         .connect_timeout(Duration::from_secs(5))
         .tcp_keepalive(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(120))
+        .read_timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Failed creating pinned HTTPS client: {e}"))?;
 
