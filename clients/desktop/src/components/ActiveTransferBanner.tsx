@@ -3,8 +3,10 @@ import {
   AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   FolderOpen,
   Laptop,
   Pause,
@@ -360,23 +362,111 @@ export function ActiveTransferBanner() {
 
               {sessionTransfers.length > 1 && (
                 <div className="pt-1">
-                  <div className="mb-1.5 text-[12px] font-medium text-[var(--text-muted)]">
-                    Recent Queue ({sessionTransfers.length})
+                  <div className="mb-2 text-[12px] font-medium text-[var(--text-muted)]">
+                    Recent queue ({sessionTransfers.length})
                   </div>
-                  <ul className="space-y-1">
-                    {sessionTransfers.slice(0, 4).map((item) => (
-                      <li
-                        key={item.transferId}
-                        className="flex items-center justify-between gap-2 rounded-[8px] bg-[var(--surface-elevated)] px-3 py-1.5 text-[12px]"
-                      >
-                        <span className="truncate text-[var(--text-primary)]">
-                          {item.currentFile || item.remotePeerName || "Transfer"}
-                        </span>
-                        <span className="shrink-0 text-[var(--text-secondary)]">
-                          {stateFriendlyLabel(item.state, item.isSender)}
-                        </span>
-                      </li>
-                    ))}
+                  <ul className="space-y-1.5">
+                    {sessionTransfers.slice(0, 4).map((item) => {
+                      const isItemActive =
+                        item.state === "TRANSFERRING" ||
+                        item.state === "CONNECTING" ||
+                        item.state === "AUTHENTICATING" ||
+                        item.state === "VERIFYING";
+                      const itemPct =
+                        item.totalBytes > 0
+                          ? Math.min(100, Math.round((item.bytesTransferred / item.totalBytes) * 100))
+                          : 0;
+                      const shortStatus =
+                        item.state === "TRANSFERRING"
+                          ? item.isSender
+                            ? "Sending"
+                            : "Receiving"
+                          : item.state === "COMPLETED"
+                            ? "Completed"
+                            : item.state === "CANCELLED"
+                              ? "Cancelled"
+                              : item.state === "FAILED" || item.state === "REJECTED"
+                                ? "Interrupted"
+                                : item.state === "PAUSED"
+                                  ? "Paused"
+                                  : "Waiting";
+                      const fileLabel = item.currentFile || item.remotePeerName || "Transfer";
+                      return (
+                        <li
+                          key={item.transferId}
+                          className={`flex items-center gap-3 rounded-[10px] border px-3 py-2.5 ${
+                            isItemActive
+                              ? "border-[var(--accent)]/60 bg-[var(--surface-elevated)]"
+                              : "border-[var(--border)] bg-[var(--surface)]/70"
+                          }`}
+                        >
+                          {/* 1. Left zone: compact state icon */}
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+                            {item.state === "COMPLETED" ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                            ) : item.state === "FAILED" || item.state === "REJECTED" ? (
+                              <AlertCircle className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.75} />
+                            ) : item.state === "CANCELLED" ? (
+                              <X className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+                            ) : item.state === "PAUSED" ? (
+                              <Pause className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.75} />
+                            ) : isItemActive ? (
+                              item.isSender ? (
+                                <ArrowUpRight className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                              ) : (
+                                <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                              )
+                            ) : (
+                              <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+                            )}
+                          </div>
+
+                          {/* 2. Center zone: filename + metadata + active mini progress */}
+                          <div className="min-w-0 flex-1">
+                            <div
+                              title={fileLabel}
+                              className={`truncate text-[13px] font-medium ${
+                                isItemActive ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {fileLabel}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--text-muted)]">
+                              <span className="tabular-nums">{formatBytes(item.totalBytes)}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{item.isSender ? "Outgoing" : "Incoming"}</span>
+                              {item.remotePeerName && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate">{item.remotePeerName}</span>
+                                </>
+                              )}
+                            </div>
+                            {isItemActive && (
+                              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--border)]">
+                                <div
+                                  className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                                  style={{ width: `${itemPct}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 3. Right zone: compact status badge */}
+                          <span
+                            className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                              isItemActive
+                                ? "border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]"
+                                : item.state === "COMPLETED"
+                                  ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text-primary)]"
+                                  : "border-[var(--border)] bg-transparent text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {shortStatus}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
