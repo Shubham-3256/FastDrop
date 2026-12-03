@@ -1,0 +1,54 @@
+@keyframes fdWave {
+  0% { transform: scale(1); opacity: 0.6; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+.fd-wave {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  border: 1px solid var(--accent);
+  pointer-events: none;
+  animation: fdWave 2.8s ease-out infinite;
+}
+
+.fd-wave.delay { animation-delay: 1.4s; }
+
+@keyframes fdTrail {
+  0% { transform: translateX(-40%); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateX(120%); opacity: 0; }
+}
+
+.fd-trail {
+  position: absolute;
+  left: 0;
+  width: 45%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent));
+  animation: fdTrail 1.6s linear infinite;
+}
+
+.fd-trail::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+}
+
+.fd-trail.t1 { top: 10px; animation-duration: 1.5s; }
+.fd-trail.t2 { top: 24px; animation-duration: 1.9s; animation-delay: 0.5s; }
+.fd-trail.t3 { top: 38px; animation-duration: 1.4s; animation-delay: 0.9s; }
+
+.paused .fd-wave,
+.paused .fd-trail {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-wave, .fd-trail, .fd-btn-col { animation: none; transition: none; }
+}
