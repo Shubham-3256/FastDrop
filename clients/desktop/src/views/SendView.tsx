@@ -1,10 +1,17 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Archive,
   ArrowUpRight,
+  Check,
+  File,
+  FileText,
   Files,
+  Film,
   FolderPlus,
+  Image as ImageIcon,
   Laptop,
+  Music,
   RefreshCw,
   ScanLine,
   Smartphone,
@@ -25,6 +32,26 @@ function PeerTypeIcon({ platform }: { platform: PeerInfo["platform"] }) {
   return <Laptop className="h-6 w-6 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />;
 }
 
+function FileTypeIcon({ filename }: { filename: string }) {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (["mp4", "mov", "mkv", "avi", "webm", "m4v"].includes(ext)) {
+    return <Film className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+  }
+  if (["jpg", "jpeg", "png", "gif", "webp", "svg", "heic", "bmp"].includes(ext)) {
+    return <ImageIcon className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+  }
+  if (["mp3", "wav", "flac", "aac", "ogg", "m4a"].includes(ext)) {
+    return <Music className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+  }
+  if (["zip", "rar", "7z", "tar", "gz", "bz2"].includes(ext)) {
+    return <Archive className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+  }
+  if (["pdf", "doc", "docx", "txt", "md", "csv", "xlsx", "pptx"].includes(ext)) {
+    return <FileText className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+  }
+  return <File className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} />;
+}
+
 export function SendView() {
   const selectedFiles = useFastDropStore((s) => s.selectedFiles);
   const peers = useFastDropStore((s) => s.peers);
@@ -42,6 +69,24 @@ export function SendView() {
 
   const [dragHover, setDragHover] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [addedNotice, setAddedNotice] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
+  const prevCountRef = useRef(selectedFiles.length);
+
+  useEffect(() => {
+    const prev = prevCountRef.current;
+    const curr = selectedFiles.length;
+    prevCountRef.current = curr;
+    if (curr > prev) {
+      const diff = curr - prev;
+      setAddedNotice(diff === 1 ? "1 file added" : `${diff} files added`);
+      const timer = window.setTimeout(() => setAddedNotice(null), 2400);
+      return () => window.clearTimeout(timer);
+    }
+    if (curr === 0) {
+      setAddedNotice(null);
+    }
+  }, [selectedFiles.length]);
 
   const totalQueueBytes = selectedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
   const transferActive =
@@ -80,32 +125,46 @@ export function SendView() {
 
         {/* Desktop drag-and-drop region (>= 768px) */}
         <div
-          onDragOver={(e) => {
+          onDragEnter={(e) => {
             e.preventDefault();
+            dragDepthRef.current += 1;
             setDragHover(true);
           }}
-          onDragLeave={() => setDragHover(false)}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!dragHover) setDragHover(true);
+          }}
+          onDragLeave={() => {
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setDragHover(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
+            dragDepthRef.current = 0;
             setDragHover(false);
             if (!window.__TAURI_INTERNALS__) {
               pushToast("info", "Use the desktop app for drag-and-drop file paths.");
             }
           }}
-          className={`hidden rounded-[14px] border border-dashed p-6 transition-colors duration-150 md:flex md:items-center md:justify-between md:gap-6 ${
+          className={`fd-dropzone hidden rounded-[14px] border border-dashed p-6 md:flex md:items-center md:justify-between md:gap-6 ${
             dragHover
-              ? "border-[var(--accent)] bg-[var(--surface-elevated)]"
+              ? "fd-dropzone--active"
               : "border-[var(--border-strong)] bg-[var(--surface)]"
           }`}
         >
           <div className="flex items-center gap-4">
-            <Files className="h-8 w-8 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />
+            <Files
+              className="fd-dropzone-icon h-8 w-8 shrink-0 text-[var(--text-primary)]"
+              strokeWidth={1.75}
+            />
             <div>
               <div className="text-[16px] font-semibold text-[var(--text-primary)]">
-                Pick or drop your files
+                {dragHover ? "Drop to add files." : "Pick or drop your files"}
               </div>
               <div className="mt-0.5 text-[14px] text-[var(--text-secondary)]">
-                Folders keep their exact subfolder structure on arrival.
+                {dragHover
+                  ? "Release to add these files to your selection."
+                  : "Folders keep their exact subfolder structure on arrival."}
               </div>
             </div>
           </div>
@@ -132,11 +191,22 @@ export function SendView() {
               transition={{ duration: 0.2 }}
               className="rounded-[14px] border border-[var(--border)] bg-[var(--surface)]"
             >
-              <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
-                <span className="tabular-nums text-[14px] font-semibold text-[var(--text-primary)]">
-                  {selectedFiles.length} item{selectedFiles.length === 1 ? "" : "s"} ·{" "}
-                  {formatBytes(totalQueueBytes)}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="tabular-nums text-[14px] font-semibold text-[var(--text-primary)]">
+                    {selectedFiles.length} item{selectedFiles.length === 1 ? "" : "s"} ·{" "}
+                    {formatBytes(totalQueueBytes)}
+                  </span>
+                  {addedNotice && (
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+                    >
+                      <Check className="h-3 w-3" strokeWidth={2.25} />
+                      <span>{addedNotice}</span>
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => void clearSelectedFiles()}
@@ -146,30 +216,58 @@ export function SendView() {
                 </button>
               </div>
 
-              <ul className="max-h-60 divide-y divide-[var(--border)] overflow-y-auto">
-                {selectedFiles.map((file, idx) => (
-                  <li
-                    key={`${file.absolutePath}-${idx}`}
-                    className="flex items-center justify-between gap-3 px-4 py-2.5 text-[14px]"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                      {file.relativeName}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span className="tabular-nums text-[13px] text-[var(--text-secondary)]">
-                        {formatBytes(file.sizeBytes)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${file.relativeName}`}
-                        onClick={() => void removeSelectedFile(idx)}
-                        className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <X className="h-4 w-4" strokeWidth={1.75} />
-                      </button>
-                    </div>
-                  </li>
-                ))}
+              <ul className="max-h-64 divide-y divide-[var(--border)] overflow-y-auto">
+                {selectedFiles.map((file, idx) => {
+                  const lastSlash = Math.max(
+                    file.relativeName.lastIndexOf("/"),
+                    file.relativeName.lastIndexOf("\\")
+                  );
+                  const displayName =
+                    lastSlash >= 0 ? file.relativeName.slice(lastSlash + 1) : file.relativeName;
+                  const folderPath = lastSlash >= 0 ? file.relativeName.slice(0, lastSlash) : "";
+                  return (
+                    <li
+                      key={`${file.absolutePath}-${idx}`}
+                      style={idx < 6 ? { animationDelay: `${idx * 25}ms` } : undefined}
+                      className="fd-file-enter flex items-center justify-between gap-3 px-4 py-2.5 text-[14px]"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+                          <FileTypeIcon filename={displayName} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            title={file.relativeName}
+                            className="truncate font-medium text-[var(--text-primary)]"
+                          >
+                            {displayName}
+                          </div>
+                          {folderPath && (
+                            <div
+                              title={folderPath}
+                              className="truncate text-[11px] text-[var(--text-muted)]"
+                            >
+                              {folderPath}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="tabular-nums text-[13px] text-[var(--text-secondary)]">
+                          {formatBytes(file.sizeBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${file.relativeName}`}
+                          onClick={() => void removeSelectedFile(idx)}
+                          className="flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <X className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </motion.div>
           )}

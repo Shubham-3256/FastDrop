@@ -331,3 +331,65 @@ html.reduce-motion *::after {
 @media (prefers-reduced-motion: reduce) {
   .fd-sonar-wave, .fd-pixel-dot { animation: none !important; }
 }
+
+/* Phase 4: Interactive Drop Zone & Selected File List */
+.fd-dropzone {
+  transition: border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fd-dropzone-icon {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .fd-dropzone:hover {
+    border-color: var(--accent);
+    background-color: rgba(198, 255, 0, 0.04);
+  }
+  .fd-dropzone:hover .fd-dropzone-icon {
+    transform: translateY(-4px) rotate(6deg);
+    color: var(--accent);
+  }
+}
+
+.fd-dropzone--active {
+  border-style: solid;
+  border-color: var(--accent);
+  background-color: rgba(198, 255, 0, 0.08);
+}
+
+.fd-dropzone--active .fd-dropzone-icon {
+  transform: translateY(-4px) rotate(6deg) scale(1.06);
+  color: var(--accent);
+}
+
+@keyframes fdFileEnter {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fd-file-enter {
+  animation: fdFileEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-dropzone,
+  .fd-dropzone-icon {
+    transition: none;
+  }
+  .fd-dropzone:hover .fd-dropzone-icon,
+  .fd-dropzone--active .fd-dropzone-icon {
+    transform: none;
+  }
+  .fd-file-enter {
+    animation: none;
+  }
+}

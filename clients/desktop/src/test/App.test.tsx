@@ -413,4 +413,37 @@ describe("fastdrop Redesigned UI & Flows", () => {
     expect(screen.getByText("Waiting")).toBeInTheDocument();
     expect(screen.getByText("50%")).toBeInTheDocument();
   });
+
+  it("enhances drop zone drag feedback and selected file list with folder paths", async () => {
+    const { useFastDropStore } = await import("../store/useFastDropStore");
+    const { SendView } = await import("../views/SendView");
+
+    useFastDropStore.setState({
+      selectedFiles: [
+        {
+          absolutePath: "D:\\media\\vacation\\clip.mov",
+          relativeName: "vacation/clip.mov",
+          sizeBytes: 120 * 1024 * 1024,
+        },
+        {
+          absolutePath: "D:\\docs\\readme.pdf",
+          relativeName: "readme.pdf",
+          sizeBytes: 2 * 1024 * 1024,
+        },
+      ],
+    });
+
+    render(<SendView />);
+
+    expect(screen.getByText("Pick or drop your files")).toBeInTheDocument();
+    expect(screen.getByText("clip.mov")).toBeInTheDocument();
+    expect(screen.getByText("vacation")).toBeInTheDocument();
+    expect(screen.getByText("readme.pdf")).toBeInTheDocument();
+
+    const dropText = screen.getByText("Pick or drop your files");
+    fireEvent.dragEnter(dropText);
+    expect(screen.getByText("Drop to add files.")).toBeInTheDocument();
+    fireEvent.dragLeave(screen.getByText("Drop to add files."));
+    expect(screen.getByText("Pick or drop your files")).toBeInTheDocument();
+  });
 });
