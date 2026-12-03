@@ -212,24 +212,32 @@ html.reduce-motion *::after {
   transition: transform var(--fd-dur-pixel-fill) steps(4);
 }
 .fd-pixel-btn--primary .fd-pixel-col {
-  background: rgba(10, 10, 10, 0.14);
+  background: #0A0A0A;
 }
 .fd-pixel-btn--secondary .fd-pixel-col,
 .fd-pixel-btn--outline .fd-pixel-col {
   background: var(--accent);
 }
+.fd-pixel-btn--destructive .fd-pixel-col {
+  background: var(--text-primary);
+}
 .fd-pixel-col:nth-child(1) { transition-delay: 0ms; }
-.fd-pixel-col:nth-child(2) { transition-delay: 18ms; }
-.fd-pixel-col:nth-child(3) { transition-delay: 36ms; }
-.fd-pixel-col:nth-child(4) { transition-delay: 54ms; }
-.fd-pixel-col:nth-child(5) { transition-delay: 72ms; }
-.fd-pixel-col:nth-child(6) { transition-delay: 90ms; }
-.fd-pixel-col:nth-child(7) { transition-delay: 108ms; }
+.fd-pixel-col:nth-child(2) { transition-delay: 20ms; }
+.fd-pixel-col:nth-child(3) { transition-delay: 40ms; }
+.fd-pixel-col:nth-child(4) { transition-delay: 60ms; }
+.fd-pixel-col:nth-child(5) { transition-delay: 80ms; }
+.fd-pixel-col:nth-child(6) { transition-delay: 100ms; }
+.fd-pixel-col:nth-child(7) { transition-delay: 120ms; }
 
 @media (hover: hover) {
   .fd-pixel-btn:not(:disabled):hover .fd-pixel-col,
   .fd-pixel-btn:not(:disabled):focus-visible .fd-pixel-col {
     transform: scaleY(1);
+  }
+  .fd-pixel-btn--primary:not(:disabled):hover,
+  .fd-pixel-btn--primary:not(:disabled):focus-visible {
+    color: var(--accent);
+    border-color: #0A0A0A;
   }
   .fd-pixel-btn--secondary:not(:disabled):hover,
   .fd-pixel-btn--secondary:not(:disabled):focus-visible,
@@ -237,6 +245,11 @@ html.reduce-motion *::after {
   .fd-pixel-btn--outline:not(:disabled):focus-visible {
     color: var(--accent-fg);
     border-color: var(--accent);
+  }
+  .fd-pixel-btn--destructive:not(:disabled):hover,
+  .fd-pixel-btn--destructive:not(:disabled):focus-visible {
+    color: var(--bg);
+    border-color: var(--text-primary);
   }
 }
 
