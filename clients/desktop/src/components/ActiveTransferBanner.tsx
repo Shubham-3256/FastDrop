@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  Laptop,
   Pause,
   Play,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Trash2,
   X,
 } from "lucide-react";
@@ -224,22 +226,64 @@ export function ActiveTransferBanner() {
         </div>
       </div>
 
-      {/* Linear Progress Track */}
-      <div className="mt-3">
+      {/* Device Data-Flow Channel + High-Speed Light Trails */}
+      <div className="mt-3 flex items-center gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+          {transfer.isSender ? (
+            <Laptop className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+          ) : (
+            <Smartphone className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+          )}
+        </div>
+        <div className="relative h-7 min-w-0 flex-1 overflow-hidden">
+          <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-[var(--border)]" />
+          {transfer.state === "TRANSFERRING" && (
+            <>
+              <div className="fd-trail absolute top-1.5 left-0 flex items-center">
+                <span className="h-[2px] w-12 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
+              </div>
+              <div className="fd-trail fd-trail-2 absolute top-1/2 left-0 flex -translate-y-1/2 items-center">
+                <span className="h-[2px] w-14 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
+              </div>
+              <div className="fd-trail fd-trail-3 absolute bottom-1.5 left-0 flex items-center">
+                <span className="h-[2px] w-10 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
+              </div>
+            </>
+          )}
+        </div>
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+          {transfer.isSender ? (
+            <Smartphone className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+          ) : (
+            <Laptop className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+          )}
+        </div>
+      </div>
+
+      {/* Pixel-Segmented Progress Track */}
+      <div className="mt-2.5">
         <div
           role="progressbar"
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]"
+          className="grid w-full grid-cols-32 gap-[2px]"
         >
-          <div
-            className="h-full rounded-full transition-[width] duration-150 ease-out"
-            style={{
-              width: `${pct}%`,
-              backgroundColor: isError ? "var(--text-muted)" : "var(--accent)",
-            }}
-          />
+          {Array.from({ length: 32 }, (_, idx) => {
+            const threshold = ((idx + 1) / 32) * 100;
+            const filled = pct >= threshold || (pct > 0 && idx === 0);
+            return (
+              <span
+                key={idx}
+                className={`h-2.5 rounded-[1px] transition-colors duration-150 ${
+                  filled ? "bg-[var(--accent)]" : "bg-[var(--surface-elevated)]"
+                }`}
+              />
+            );
+          })}
         </div>
       </div>
 
