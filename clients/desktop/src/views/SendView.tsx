@@ -217,17 +217,27 @@ export function SendView() {
         {peers.length === 0 ? (
           <EmptyState
             icon={
-              <div className="relative flex h-14 w-14 items-center justify-center">
-                <span className="fd-wave pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/40" aria-hidden="true" />
-                <span className="fd-wave fd-wave-2 pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/30" aria-hidden="true" />
-                <span className="fd-wave fd-wave-3 pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/20" aria-hidden="true" />
-                <Wifi className="relative h-7 w-7 text-[var(--text-primary)]" strokeWidth={1.75} />
+              <div className="flex flex-col items-center gap-3">
+                <div className="relative flex h-[160px] w-[160px] items-center justify-center overflow-hidden sm:h-[200px] sm:w-[200px]">
+                  <div className="fd-sonar-field pointer-events-none absolute inset-0" aria-hidden="true" />
+                  <span className="fd-sonar-wave pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/75 sm:h-14 sm:w-14" aria-hidden="true" />
+                  <span className="fd-sonar-wave fd-sonar-wave-2 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/60 sm:h-14 sm:w-14" aria-hidden="true" />
+                  <span className="fd-sonar-wave fd-sonar-wave-3 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/45 sm:h-14 sm:w-14" aria-hidden="true" />
+                  <div className="relative flex h-12 w-12 items-center justify-center rounded-[12px] border border-[var(--accent)]/50 bg-[var(--surface-elevated)] sm:h-14 sm:w-14">
+                    <Wifi className="h-6 w-6 text-[var(--text-primary)] sm:h-7 sm:w-7" strokeWidth={1.75} />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5" aria-hidden="true">
+                  <span className="fd-pixel-dot" />
+                  <span className="fd-pixel-dot fd-pixel-dot-2" />
+                  <span className="fd-pixel-dot fd-pixel-dot-3" />
+                </div>
               </div>
             }
             title={
-              isRefreshingPeers ? "Looking for nearby devices..." : "No nearby devices found"
+              isRefreshingPeers ? "Looking for nearby devices..." : "Looking for nearby devices"
             }
-            description="Keep fastdrop open on both devices on the same Wi-Fi network or hotspot, or connect directly using a QR code or IP address."
+            description="Make sure FastDrop is open on your devices and connected to the same Wi-Fi network or hotspot."
             action={
               <Button size="md" variant="secondary" onClick={() => setConnectOpen(true)}>
                 <ScanLine className="h-4 w-4" strokeWidth={1.75} />

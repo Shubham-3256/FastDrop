@@ -245,7 +245,7 @@ describe("fastdrop Redesigned UI & Flows", () => {
     await waitFor(() => {
       expect(screen.getByText("report.pdf")).toBeInTheDocument();
     });
-    expect(screen.getByText(/No nearby devices found/i)).toBeInTheDocument();
+    expect(screen.getByText(/Looking for nearby devices/i)).toBeInTheDocument();
 
     // Open contextual Connect modal and probe IP
     fireEvent.click(screen.getByRole("button", { name: "Connect via IP or QR" }));
