@@ -146,9 +146,13 @@ pub async fn connect_quic_pinned(
     client_cfg.transport_config(Arc::new(tuned_quic_transport_config()));
 
     let bind_addr: SocketAddr = if target.is_ipv6() {
-        "[::]:0".parse().map_err(|e| format!("IPv6 bind parse: {e}"))?
+        "[::]:0"
+            .parse()
+            .map_err(|e| format!("IPv6 bind parse: {e}"))?
     } else {
-        "0.0.0.0:0".parse().map_err(|e| format!("IPv4 bind parse: {e}"))?
+        "0.0.0.0:0"
+            .parse()
+            .map_err(|e| format!("IPv4 bind parse: {e}"))?
     };
     let mut endpoint = Endpoint::client(bind_addr)
         .map_err(|e| format!("Failed creating QUIC client endpoint: {e}"))?;
