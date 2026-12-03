@@ -393,3 +393,85 @@ html.reduce-motion *::after {
     animation: none;
   }
 }
+
+/* Phase 5: Receive Screen & Incoming Transfer Animations */
+@keyframes fdReceiveWave {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.fd-receive-wave {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  pointer-events: none;
+  animation: fdReceiveWave 2.6s ease-out infinite;
+}
+
+.fd-receive-wave--delayed {
+  animation-delay: 1.3s;
+}
+
+.fd-receive-arrow {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fd-receive-arrow--incoming {
+  transform: translate(-3px, 3px);
+  color: var(--accent);
+}
+
+@keyframes fdIncomingEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fd-incoming-enter {
+  animation: fdIncomingEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fdQrDialogEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.fd-qr-dialog-enter {
+  animation: fdQrDialogEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-receive-wave {
+    animation: none;
+    display: none;
+  }
+  .fd-receive-arrow {
+    transition: none;
+  }
+  .fd-receive-arrow--incoming {
+    transform: none;
+  }
+  .fd-incoming-enter,
+  .fd-qr-dialog-enter {
+    animation: none;
+  }
+}

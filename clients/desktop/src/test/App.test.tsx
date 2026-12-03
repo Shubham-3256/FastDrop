@@ -446,4 +446,50 @@ describe("fastdrop Redesigned UI & Flows", () => {
     fireEvent.dragLeave(screen.getByText("Drop to add files."));
     expect(screen.getByText("Pick or drop your files")).toBeInTheDocument();
   });
+
+  it("renders ReceiveView pulse waves when discoverable and IncomingOfferModal details", async () => {
+    const { useFastDropStore } = await import("../store/useFastDropStore");
+    const { ReceiveView } = await import("../views/ReceiveView");
+    const { IncomingOfferModal } = await import("../components/IncomingOfferModal");
+
+    useFastDropStore.setState({
+      animationsEnabled: true,
+      deviceInfo: {
+        deviceId: "dev-1",
+        alias: "Windows Laptop",
+        platform: "windows",
+        primaryIp: "192.168.1.10",
+        discoveryPort: 45871,
+        transferPort: 7443,
+        fingerprint: "fp-123",
+        downloadDir: "C:\\Users\\test\\Downloads\\FastDrop",
+        isHotspot: false,
+        hotspotType: null,
+      },
+      diagnostics: null,
+      incomingOffer: {
+        transferId: "tx-in-1",
+        senderDeviceId: "android-1",
+        senderAlias: "Android Device",
+        senderFingerprint: "fp-android",
+        firstFile: "clip1.mov",
+        totalFiles: 3,
+        totalBytes: 664.5 * 1024 * 1024,
+      },
+    });
+
+    const { container } = render(
+      <>
+        <ReceiveView />
+        <IncomingOfferModal />
+      </>
+    );
+
+    expect(screen.getByText("Ready to receive")).toBeInTheDocument();
+    expect(container.querySelectorAll(".fd-receive-wave").length).toBe(2);
+    expect(screen.getByText("Incoming transfer")).toBeInTheDocument();
+    expect(screen.getByText("clip1.mov")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeInTheDocument();
+  });
 });

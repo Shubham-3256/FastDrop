@@ -20,6 +20,8 @@ export function ReceiveView() {
   const settings = useFastDropStore((s) => s.settings);
   const gateway = useFastDropStore((s) => s.gateway);
   const diagnostics = useFastDropStore((s) => s.diagnostics);
+  const incomingOffer = useFastDropStore((s) => s.incomingOffer);
+  const animationsEnabled = useFastDropStore((s) => s.animationsEnabled);
   const updateSettings = useFastDropStore((s) => s.updateSettings);
   const openDownloadFolder = useFastDropStore((s) => s.openDownloadFolder);
   const pushToast = useFastDropStore((s) => s.pushToast);
@@ -69,11 +71,22 @@ export function ReceiveView() {
         <div className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
           <div className="flex items-center gap-4">
             <div className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--surface-elevated)]">
-              <ArrowDownLeft className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
+              {isDiscoverable && animationsEnabled && (
+                <>
+                  <span aria-hidden="true" className="fd-receive-wave" />
+                  <span aria-hidden="true" className="fd-receive-wave fd-receive-wave--delayed" />
+                </>
+              )}
+              <ArrowDownLeft
+                className={`fd-receive-arrow relative z-10 h-6 w-6 text-[var(--text-primary)] ${
+                  incomingOffer ? "fd-receive-arrow--incoming" : ""
+                }`}
+                strokeWidth={1.75}
+              />
               {isDiscoverable && (
                 <span
                   aria-hidden="true"
-                  className="animate-lime-pulse absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-[var(--surface)] bg-[var(--accent)]"
+                  className="animate-lime-pulse absolute -top-1 -right-1 z-20 h-3 w-3 rounded-full border-2 border-[var(--surface)] bg-[var(--accent)]"
                 />
               )}
             </div>

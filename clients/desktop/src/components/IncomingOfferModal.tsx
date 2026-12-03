@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { ArrowDownLeft, ShieldCheck } from "lucide-react";
+import { ArrowDownLeft, Check, FolderOpen, ShieldCheck, X } from "lucide-react";
 import { useFastDropStore } from "../store/useFastDropStore";
-import { formatBytes } from "../utils/format";
+import { formatBytes, humanSaveLocation } from "../utils/format";
 import { Button } from "./ui/Button";
 import { SheetOrDialog } from "./ui/SheetOrDialog";
 
 export function IncomingOfferModal() {
   const offer = useFastDropStore((s) => s.incomingOffer);
+  const deviceInfo = useFastDropStore((s) => s.deviceInfo);
   const acceptIncomingOffer = useFastDropStore((s) => s.acceptIncomingOffer);
   const rejectIncomingOffer = useFastDropStore((s) => s.rejectIncomingOffer);
   const [trustDevice, setTrustDevice] = useState(false);
@@ -40,11 +41,11 @@ export function IncomingOfferModal() {
       subtitle={offer ? `From ${offer.senderAlias}` : undefined}
     >
       {offer && (
-        <div className="space-y-4">
-          <div className="flex items-center gap-3 rounded-[12px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3.5">
-            <ArrowDownLeft className="h-6 w-6 shrink-0 text-[var(--text-primary)]" strokeWidth={1.75} />
+        <div className="fd-incoming-enter space-y-4">
+          <div className="flex items-center gap-3 rounded-[12px] border border-[var(--accent)]/40 bg-[var(--surface-elevated)] p-3.5">
+            <ArrowDownLeft className="fd-receive-arrow fd-receive-arrow--incoming h-6 w-6 shrink-0" strokeWidth={1.75} />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
+              <div title={offer.firstFile} className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
                 {offer.firstFile}
               </div>
               <div className="tabular-nums text-[13px] text-[var(--text-secondary)]">
@@ -52,6 +53,13 @@ export function IncomingOfferModal() {
                 {formatBytes(offer.totalBytes)}
               </div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="truncate">
+              Save to {humanSaveLocation(deviceInfo?.downloadDir, deviceInfo?.platform)}
+            </span>
           </div>
 
           {offer.senderDeviceId && offer.senderFingerprint && (
@@ -74,7 +82,8 @@ export function IncomingOfferModal() {
               disabled={busy}
               onClick={() => void handleReject()}
             >
-              Decline
+              <X className="h-4 w-4" strokeWidth={1.75} />
+              <span>Decline</span>
             </Button>
             <Button
               variant="primary"
@@ -82,7 +91,8 @@ export function IncomingOfferModal() {
               disabled={busy}
               onClick={() => void handleAccept()}
             >
-              Accept
+              <Check className="h-4 w-4" strokeWidth={2} />
+              <span>Accept</span>
             </Button>
           </div>
         </div>
