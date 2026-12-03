@@ -216,7 +216,14 @@ export function SendView() {
 
         {peers.length === 0 ? (
           <EmptyState
-            icon={<Wifi className="h-8 w-8" strokeWidth={1.75} />}
+            icon={
+              <div className="relative flex h-14 w-14 items-center justify-center">
+                <span className="fd-wave pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/40" aria-hidden="true" />
+                <span className="fd-wave fd-wave-2 pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/30" aria-hidden="true" />
+                <span className="fd-wave fd-wave-3 pointer-events-none absolute inset-0 rounded-[14px] border border-[var(--accent)]/20" aria-hidden="true" />
+                <Wifi className="relative h-7 w-7 text-[var(--text-primary)]" strokeWidth={1.75} />
+              </div>
+            }
             title={
               isRefreshingPeers ? "Looking for nearby devices..." : "No nearby devices found"
             }

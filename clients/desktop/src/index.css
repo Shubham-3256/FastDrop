@@ -183,3 +183,103 @@ html.reduce-motion *::after {
     scroll-behavior: auto !important;
   }
 }
+
+/* FastDrop V3 Motion System */
+:root {
+  --fd-ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fd-dur-press: 90ms;
+  --fd-dur-pixel-fill: 180ms;
+  --fd-dur-page: 180ms;
+  --fd-dur-card: 210ms;
+}
+
+.fd-pixel-btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.fd-pixel-cols {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  pointer-events: none;
+  z-index: 0;
+}
+.fd-pixel-col {
+  transform: scaleY(0);
+  transform-origin: bottom;
+  transition: transform var(--fd-dur-pixel-fill) steps(4);
+}
+.fd-pixel-btn--primary .fd-pixel-col {
+  background: rgba(10, 10, 10, 0.14);
+}
+.fd-pixel-btn--secondary .fd-pixel-col,
+.fd-pixel-btn--outline .fd-pixel-col {
+  background: var(--accent);
+}
+.fd-pixel-col:nth-child(1) { transition-delay: 0ms; }
+.fd-pixel-col:nth-child(2) { transition-delay: 18ms; }
+.fd-pixel-col:nth-child(3) { transition-delay: 36ms; }
+.fd-pixel-col:nth-child(4) { transition-delay: 54ms; }
+.fd-pixel-col:nth-child(5) { transition-delay: 72ms; }
+.fd-pixel-col:nth-child(6) { transition-delay: 90ms; }
+.fd-pixel-col:nth-child(7) { transition-delay: 108ms; }
+
+@media (hover: hover) {
+  .fd-pixel-btn:not(:disabled):hover .fd-pixel-col,
+  .fd-pixel-btn:not(:disabled):focus-visible .fd-pixel-col {
+    transform: scaleY(1);
+  }
+  .fd-pixel-btn--secondary:not(:disabled):hover,
+  .fd-pixel-btn--secondary:not(:disabled):focus-visible,
+  .fd-pixel-btn--outline:not(:disabled):hover,
+  .fd-pixel-btn--outline:not(:disabled):focus-visible {
+    color: var(--accent-fg);
+    border-color: var(--accent);
+  }
+}
+
+.fd-pixel-btn > .fd-pixel-content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+@keyframes fd-wave-expand {
+  0% { transform: scale(0.75); opacity: 0.55; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+.fd-wave {
+  animation: fd-wave-expand 3s var(--fd-ease-smooth) infinite;
+}
+.fd-wave-2 { animation-delay: 1s; }
+.fd-wave-3 { animation-delay: 2s; }
+
+@keyframes fd-card-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.fd-card-enter {
+  animation: fd-card-enter var(--fd-dur-card) var(--fd-ease-smooth) both;
+}
+
+@keyframes fd-light-trail {
+  0% { transform: translateX(-120%); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateX(320%); opacity: 0; }
+}
+.fd-trail {
+  animation: fd-light-trail 1.6s linear infinite;
+}
+.fd-trail-2 { animation-delay: 0.45s; }
+.fd-trail-3 { animation-delay: 0.9s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-pixel-col { transition: none !important; }
+  .fd-wave, .fd-card-enter, .fd-trail { animation: none !important; }
+}

@@ -37,15 +37,27 @@ export function Button({
   children,
   ...rest
 }: ButtonProps) {
+  const hasPixelFill = variant !== "ghost";
   return (
     <button
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`inline-flex items-center justify-center gap-2 transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 transition-[background-color,border-color,color,transform] duration-[90ms] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 ${hasPixelFill ? `fd-pixel-btn fd-pixel-btn--${variant}` : ""} ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     >
-      {children}
+      {hasPixelFill && (
+        <span className="fd-pixel-cols" aria-hidden="true">
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+          <span className="fd-pixel-col" />
+        </span>
+      )}
+      <span className="fd-pixel-content">{children}</span>
     </button>
   );
 }
