@@ -46,6 +46,7 @@ export function App() {
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
+              className="fd-page-enter"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}

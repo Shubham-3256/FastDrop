@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { motion } from "motion/react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -74,7 +73,14 @@ export function NavShell({
             )}
           </div>
 
-          <nav className="flex flex-col gap-1.5">
+          <nav className="relative flex flex-col gap-1.5">
+            <span
+              aria-hidden="true"
+              className="fd-nav-indicator-desktop"
+              style={{
+                transform: `translateY(${Math.max(0, NAV_ITEMS.findIndex((i) => i.id === activeTab)) * 54}px)`,
+              }}
+            />
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -86,7 +92,7 @@ export function NavShell({
                   aria-current={isActive ? "page" : undefined}
                   aria-label={item.label}
                   title={item.label}
-                  className={`relative flex min-h-[48px] items-center rounded-[10px] transition-colors duration-150 active:scale-[0.97] ${
+                  className={`group relative flex h-[48px] items-center rounded-[10px] transition-colors duration-150 ${
                     railExpanded
                       ? "justify-start gap-3 px-3"
                       : "flex-col justify-center gap-1 px-1 py-1.5"
@@ -96,14 +102,12 @@ export function NavShell({
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {isActive && (
-                    <motion.span
-                      layoutId="desktopNavPill"
-                      transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-                      className="absolute inset-0 rounded-[10px] bg-[var(--accent)]"
-                    />
-                  )}
-                  <Icon className="relative z-10 h-5 w-5 shrink-0" strokeWidth={1.75} />
+                  <Icon
+                    className={`relative z-10 h-5 w-5 shrink-0 transition-transform duration-150 group-active:scale-[0.93] ${
+                      !isActive ? "group-hover:translate-x-[2px]" : ""
+                    }`}
+                    strokeWidth={1.75}
+                  />
                   <span
                     className={`relative z-10 font-medium leading-none ${
                       railExpanded ? "text-[14px]" : "text-[11px]"
@@ -219,6 +223,15 @@ export function NavShell({
         aria-label="Mobile Navigation"
         className="safe-bottom-nav fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)] px-2 pt-1.5 md:hidden"
       >
+        <span
+          aria-hidden="true"
+          className="fd-nav-indicator-mobile"
+          style={{
+            transform: `translateX(${Math.max(0, NAV_ITEMS.findIndex((i) => i.id === activeTab)) * 100}%)`,
+          }}
+        >
+          <span className="fd-nav-indicator-mobile-pill block" />
+        </span>
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
@@ -228,20 +241,16 @@ export function NavShell({
               type="button"
               onClick={() => setActiveTab(item.id)}
               aria-current={isActive ? "page" : undefined}
-              className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-[10px] py-1 text-[12px] font-medium transition-colors duration-150 active:scale-[0.97] ${
+              className={`group relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-[10px] py-1 text-[12px] font-medium transition-colors duration-150 ${
                 isActive
                   ? "text-[#0A0A0A]"
                   : "text-[var(--text-secondary)]"
               }`}
             >
-              {isActive && (
-                <motion.span
-                  layoutId="mobileNavPill"
-                  transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-                  className="absolute inset-x-1.5 inset-y-0.5 rounded-[10px] bg-[var(--accent)]"
-                />
-              )}
-              <Icon className="relative z-10 h-5 w-5" strokeWidth={1.75} />
+              <Icon
+                className="relative z-10 h-5 w-5 transition-transform duration-150 group-active:scale-[0.93]"
+                strokeWidth={1.75}
+              />
               <span className="relative z-10 leading-none">{item.label}</span>
             </button>
           );
