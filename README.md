@@ -4,7 +4,7 @@
 
 A lightweight cross-platform local network file-transfer application built with **Rust**, **Tauri**, **React**, and **TypeScript**.
 
-**Version:** `3.0.0` · **Platforms:** Windows (x64) · Android (ARM64) · CLI
+**Version:** `3.0.1` · **Platforms:** Windows (x64) · Android (ARM64) · CLI
 
 ---
 
