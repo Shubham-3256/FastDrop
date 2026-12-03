@@ -1,2 +1,5 @@
-﻿3ae39163020fa6db76babffe745a1cd7719c290c3ca308b0611062032f7b4454  fastdrop-desktop.exe (14.09 MB)
+﻿7d208c211073cc5bc94fbe6d2492dc1375cd973ab83c80e5806091ce3c1c819a  fastdrop-desktop.exe (17.72 MB)
+5824e32a2aed97c43f032b0e66f1370bd45a64179fa8ec58d7c5b5f8264f584b  FastDrop_3.0.0_x64_en-US.msi (17.37 MB)
+605ae8393b82792db8195b7949394743b70ac0dd2999c7ceb3221a584f5f0c82  FastDrop_3.0.0_x64-setup.exe (4.84 MB)
+b100efcb4c769228ba9557a4b1ca42b1a7d3e979f2f5cf6e97ce479ac5ea3637  fastdrop-cli.exe (8.49 MB)
 26dd5ecd7439d46fb32fa4632712466733332c014f5fbe791adebcba7c04ceb3  app-arm64-release-signed.apk (14.38 MB)
