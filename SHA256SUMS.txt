@@ -1,0 +1,2 @@
+﻿3ae39163020fa6db76babffe745a1cd7719c290c3ca308b0611062032f7b4454  fastdrop-desktop.exe (14.09 MB)
+26dd5ecd7439d46fb32fa4632712466733332c014f5fbe791adebcba7c04ceb3  app-arm64-release-signed.apk (14.38 MB)
