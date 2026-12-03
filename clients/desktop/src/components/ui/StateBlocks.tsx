@@ -91,3 +91,60 @@ export function ToggleSwitch({
   );
 }
 
+
+export function PixelLoader({
+  variant = "connecting",
+  label,
+}: {
+  variant?: "connecting" | "reconnecting" | "verifying";
+  label?: string;
+}) {
+  return (
+    <span className="inline-flex items-center gap-2" role="status" aria-label={label ?? variant}>
+      {variant === "reconnecting" ? (
+        <span aria-hidden="true" className="inline-flex items-end gap-0.5">
+          <span className="fd-pixel-dot h-2.5 w-1 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-2 h-1.5 w-1 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-3 h-2 w-1 rounded-[1px] bg-[var(--accent)]" />
+        </span>
+      ) : variant === "verifying" ? (
+        <span aria-hidden="true" className="grid grid-cols-2 gap-0.5">
+          <span className="fd-pixel-dot h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-2 h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-3 h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+        </span>
+      ) : (
+        <span aria-hidden="true" className="inline-flex items-center gap-1">
+          <span className="fd-pixel-dot h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-2 h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+          <span className="fd-pixel-dot fd-pixel-dot-3 h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]" />
+        </span>
+      )}
+      {label && <span className="text-[12px] font-medium text-[var(--text-secondary)]">{label}</span>}
+    </span>
+  );
+}
+
+export function CompletionCheckmark({ label = "Completed" }: { label?: string }) {
+  return (
+    <span
+      role="status"
+      aria-label={label}
+      className="fd-complete-pop inline-flex h-6 w-6 items-center justify-center rounded-[7px] bg-[var(--accent)] text-[#0A0A0A]"
+    >
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M20 6 9 17l-5-5" />
+      </svg>
+    </span>
+  );
+}

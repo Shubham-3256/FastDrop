@@ -70,7 +70,7 @@ export function App() {
           className="fixed right-4 bottom-24 z-50 flex max-w-sm flex-col gap-2 md:bottom-6"
         >
           <AnimatePresence>
-            {toasts.map((t) => (
+            {toasts.slice(-3).map((t) => (
               <motion.div
                 key={t.id}
                 initial={{ opacity: 0, y: 12 }}

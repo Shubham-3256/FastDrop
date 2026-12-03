@@ -588,3 +588,98 @@ html.reduce-motion *::after {
     animation: none;
   }
 }
+
+/* Phase 8: Centralized Motion Tokens, Pixel Loaders, Completion & Scrollbars */
+:root {
+  --fd-motion-press: 90ms;
+  --fd-motion-hover: 150ms;
+  --fd-motion-page: 180ms;
+  --fd-motion-toast: 200ms;
+  --fd-motion-dialog: 220ms;
+  --fd-motion-nav: 240ms;
+  --fd-motion-sheet: 250ms;
+  --fd-motion-complete: 280ms;
+  --fd-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Subtle theme-aware desktop scrollbar */
+@media (pointer: fine) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+  }
+}
+
+/* Pixel-style loading indicators */
+@keyframes fdPixelPulse {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.fd-pixel-dot {
+  animation: fdPixelPulse 900ms var(--fd-ease-out) infinite;
+}
+
+.fd-pixel-dot-2 {
+  animation-delay: 150ms;
+}
+
+.fd-pixel-dot-3 {
+  animation-delay: 300ms;
+}
+
+/* Completion checkmark pop */
+@keyframes fdCompletePop {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.fd-complete-pop {
+  animation: fdCompletePop var(--fd-motion-complete) var(--fd-ease-out) both;
+}
+
+/* Unified toast entrance */
+@keyframes fdToastEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fd-toast-enter {
+  animation: fdToastEnter var(--fd-motion-toast) var(--fd-ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-pixel-dot,
+  .fd-complete-pop,
+  .fd-toast-enter {
+    animation: none;
+  }
+}
