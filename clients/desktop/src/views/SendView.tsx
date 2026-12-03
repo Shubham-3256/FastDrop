@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { QrScannerModal } from "../components/QrScannerModal";
 import { Button } from "../components/ui/Button";
-import { EmptyState, StatusBadge } from "../components/ui/StateBlocks";
+import { StatusBadge } from "../components/ui/StateBlocks";
 import { useFastDropStore } from "../store/useFastDropStore";
 import type { PeerInfo } from "../types/fastdrop";
 import { deviceTypeLabel, formatBytes } from "../utils/format";
@@ -214,81 +214,102 @@ export function SendView() {
           </div>
         </div>
 
-        {peers.length === 0 ? (
-          <EmptyState
-            icon={
-              <div className="flex flex-col items-center gap-3">
-                <div className="relative flex h-[160px] w-[160px] items-center justify-center overflow-hidden sm:h-[200px] sm:w-[200px]">
-                  <div className="fd-sonar-field pointer-events-none absolute inset-0" aria-hidden="true" />
-                  <span className="fd-sonar-wave pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/75 sm:h-14 sm:w-14" aria-hidden="true" />
-                  <span className="fd-sonar-wave fd-sonar-wave-2 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/60 sm:h-14 sm:w-14" aria-hidden="true" />
-                  <span className="fd-sonar-wave fd-sonar-wave-3 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/45 sm:h-14 sm:w-14" aria-hidden="true" />
-                  <div className="relative flex h-12 w-12 items-center justify-center rounded-[12px] border border-[var(--accent)]/50 bg-[var(--surface-elevated)] sm:h-14 sm:w-14">
-                    <Wifi className="h-6 w-6 text-[var(--text-primary)] sm:h-7 sm:w-7" strokeWidth={1.75} />
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5" aria-hidden="true">
-                  <span className="fd-pixel-dot" />
-                  <span className="fd-pixel-dot fd-pixel-dot-2" />
-                  <span className="fd-pixel-dot fd-pixel-dot-3" />
+        <div className="rounded-[16px] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
+          <div className="flex flex-col items-center gap-6 md:grid md:grid-cols-[200px_minmax(0,1fr)] md:items-center md:gap-8">
+            {/* Persistent Left/Top Radar: Expanding Network Waves + Pixel Sonar */}
+            <div className="flex flex-col items-center gap-3">
+              <div className="relative flex h-[150px] w-[150px] items-center justify-center overflow-hidden sm:h-[180px] sm:w-[180px]">
+                <div className="fd-sonar-field pointer-events-none absolute inset-0" aria-hidden="true" />
+                <span className="fd-sonar-wave pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/75 sm:h-14 sm:w-14" aria-hidden="true" />
+                <span className="fd-sonar-wave fd-sonar-wave-2 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/60 sm:h-14 sm:w-14" aria-hidden="true" />
+                <span className="fd-sonar-wave fd-sonar-wave-3 pointer-events-none absolute h-12 w-12 rounded-[12px] border border-dashed border-[var(--accent)]/45 sm:h-14 sm:w-14" aria-hidden="true" />
+                <div className="relative flex h-12 w-12 items-center justify-center rounded-[12px] border border-[var(--accent)]/50 bg-[var(--surface-elevated)] sm:h-14 sm:w-14">
+                  <Wifi className="h-6 w-6 text-[var(--text-primary)] sm:h-7 sm:w-7" strokeWidth={1.75} />
                 </div>
               </div>
-            }
-            title={
-              isRefreshingPeers ? "Looking for nearby devices..." : "Looking for nearby devices"
-            }
-            description="Make sure FastDrop is open on your devices and connected to the same Wi-Fi network or hotspot."
-            action={
-              <Button size="md" variant="secondary" onClick={() => setConnectOpen(true)}>
-                <ScanLine className="h-4 w-4" strokeWidth={1.75} />
-                <span>Connect by QR or IP</span>
-              </Button>
-            }
-          />
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <AnimatePresence>
-              {peers.map((peer, index) => (
-                <motion.div
-                  key={peer.deviceId}
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.25, delay: Math.min(index * 0.04, 0.2) }}
-                  className="flex items-center justify-between gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-elevated)]"
-                >
-                  <div className="flex min-w-0 items-center gap-3.5">
-                    <PeerTypeIcon platform={peer.platform} />
-                    <div className="min-w-0">
-                      <div className="truncate text-[16px] font-semibold text-[var(--text-primary)]">
-                        {peer.alias}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
-                        <span>{deviceTypeLabel(peer.platform)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                          Available
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+              <div className="flex items-center gap-1.5" aria-hidden="true">
+                <span className="fd-pixel-dot" />
+                <span className="fd-pixel-dot fd-pixel-dot-2" />
+                <span className="fd-pixel-dot fd-pixel-dot-3" />
+              </div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+                <span>{isRefreshingPeers ? "Refreshing..." : "Discovery active"}</span>
+              </div>
+            </div>
 
-                  <Button
-                    variant="primary"
-                    size="md"
-                    aria-label={`Send to ${peer.alias}`}
-                    disabled={selectedFiles.length === 0 || transferActive}
-                    onClick={() => void sendToPeer(peer)}
-                  >
-                    <span>Send</span>
-                    <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
-                  </Button>
-                </motion.div>
-              ))}
-            </AnimatePresence>
+            {/* Right/Bottom Content: Empty State OR Discovered Device Cards */}
+            <div className="w-full min-w-0">
+              {peers.length === 0 ? (
+                <div className="flex flex-col items-center text-center md:items-start md:text-left">
+                  <h3 className="text-[17px] font-semibold text-[var(--text-primary)]">
+                    {isRefreshingPeers ? "Looking for nearby devices..." : "Looking for nearby devices"}
+                  </h3>
+                  <p className="mt-1.5 max-w-md text-[14px] text-[var(--text-secondary)]">
+                    Make sure FastDrop is open on your devices and connected to the same Wi-Fi network or hotspot.
+                  </p>
+                  <div className="mt-4">
+                    <Button size="md" variant="secondary" onClick={() => setConnectOpen(true)}>
+                      <ScanLine className="h-4 w-4" strokeWidth={1.75} />
+                      <span>Connect by QR or IP</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    {peers.length} {peers.length === 1 ? "device" : "devices"} available
+                  </div>
+                  <div className="space-y-2.5">
+                    <AnimatePresence>
+                      {peers.map((peer, index) => (
+                        <motion.div
+                          key={peer.deviceId}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, scale: 0.98 }}
+                          transition={{ duration: 0.22, delay: Math.min(index * 0.04, 0.2) }}
+                          className="flex items-center justify-between gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3.5 transition-colors duration-150 hover:border-[var(--accent)]/60"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <PeerTypeIcon platform={peer.platform} />
+                            <div className="min-w-0">
+                              <div className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
+                                {peer.alias}
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+                                <span>{deviceTypeLabel(peer.platform)}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                                  Available
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <Button
+                            variant="primary"
+                            size="md"
+                            aria-label={`Send to ${peer.alias}`}
+                            disabled={selectedFiles.length === 0 || transferActive}
+                            onClick={() => void sendToPeer(peer)}
+                          >
+                            <span>Send</span>
+                            <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+                          </Button>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    Searching for other devices on your local network.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
-        )}
+        </div>
       </section>
 
       <QrScannerModal
