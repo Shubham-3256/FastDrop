@@ -166,8 +166,26 @@ export function ReceiveView() {
         )}
 
         {settings?.browserGatewayEnabled && gateway && (
-          <div className="mt-4 flex w-full min-w-0 flex-col items-start justify-between gap-4 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center">
-            <div className="w-full min-w-0 flex-1 space-y-1.5 text-[13px]">
+          <div className="fd-session-card-enter mt-4 flex w-full min-w-0 flex-col items-start justify-between gap-4 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center">
+            <div className="w-full min-w-0 flex-1 space-y-2 text-[13px]">
+              <div className="flex items-center gap-2">
+                <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
+                  {gateway.url && animationsEnabled && (
+                    <span aria-hidden="true" className="fd-portal-pulse" />
+                  )}
+                  <span
+                    className={`relative h-2 w-2 rounded-full ${
+                      gateway.url ? "bg-[var(--accent)]" : "bg-[var(--text-muted)]"
+                    }`}
+                  />
+                </span>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+                  {gateway.url ? "Session active" : "Waiting for network"}
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  · Local HTTP
+                </span>
+              </div>
               <div className="text-[var(--text-secondary)]">Portal address</div>
               <div className="flex w-full min-w-0 items-start gap-2 font-medium text-[var(--text-primary)]">
                 <span className="min-w-0 flex-1 break-all [overflow-wrap:anywhere]">
@@ -178,10 +196,10 @@ export function ReceiveView() {
                     type="button"
                     aria-label="Copy browser portal URL"
                     onClick={() => void copyGatewayUrl(gateway.url ?? "")}
-                    className="shrink-0 rounded-[6px] p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                    className="shrink-0 rounded-[6px] p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     {copied ? (
-                      <Check className="h-4 w-4" strokeWidth={1.75} />
+                      <Check className="h-4 w-4 text-[var(--accent)]" strokeWidth={2} />
                     ) : (
                       <Copy className="h-4 w-4" strokeWidth={1.75} />
                     )}
