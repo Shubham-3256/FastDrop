@@ -360,7 +360,7 @@ export function ActiveTransferBanner() {
                 </p>
               )}
 
-              {sessionTransfers.length > 1 && (
+              {sessionTransfers.length > 0 && (
                 <div className="pt-1">
                   <div className="mb-2 text-[12px] font-medium text-[var(--text-muted)]">
                     Recent queue ({sessionTransfers.length})
