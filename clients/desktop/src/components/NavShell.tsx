@@ -70,7 +70,7 @@ export function NavShell({
               <BrandSymbol size={32} />
             </button>
             {railExpanded && (
-              <span className="text-[13px] font-medium text-[var(--text-muted)]">v2.0</span>
+              <span className="text-[13px] font-medium text-[var(--text-muted)]">v3.0</span>
             )}
           </div>
 
