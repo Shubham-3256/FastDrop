@@ -72,6 +72,25 @@ export interface PeerInfo {
   lastSeenEpochMs: number;
 }
 
+export type TransferFileStatus =
+  | "WAITING"
+  | "TRANSFERRING"
+  | "PAUSED"
+  | "INTERRUPTED"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED";
+
+export interface TransferFileItem {
+  fileId: string;
+  filename: string;
+  relativePath: string;
+  totalBytes: number;
+  transferredBytes: number;
+  status: TransferFileStatus;
+  error?: string | null;
+}
+
 export interface TransferProgressSnapshot {
   transferId: string | null;
   isSender: boolean;
@@ -86,6 +105,7 @@ export interface TransferProgressSnapshot {
   sasCode: string | null;
   remotePeerName: string | null;
   errorMessage: string | null;
+  files?: TransferFileItem[];
 }
 
 export interface UiTransferEvent {

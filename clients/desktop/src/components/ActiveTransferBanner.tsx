@@ -360,13 +360,130 @@ export function ActiveTransferBanner() {
                 </p>
               )}
 
-              {sessionTransfers.length > 0 && (
+              {((transfer.files && transfer.files.length > 0) || sessionTransfers.length > 0) && (
                 <div className="pt-1">
-                  <div className="mb-2 text-[12px] font-medium text-[var(--text-muted)]">
-                    Recent queue ({sessionTransfers.length})
+                  <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-[var(--text-muted)]">
+                    <span>
+                      {transfer.files && transfer.files.length > 0
+                        ? `Transfer queue (${transfer.files.length})`
+                        : `Recent queue (${sessionTransfers.length})`}
+                    </span>
+                    {transfer.files && transfer.files.length > 0 && (
+                      <span className="tabular-nums text-[var(--accent)]">
+                        {transfer.files.filter((f) => f.status === "COMPLETED").length}/{transfer.files.length} done
+                      </span>
+                    )}
                   </div>
                   <ul className="space-y-1.5">
-                    {sessionTransfers.slice(0, 4).map((item) => {
+                    {transfer.files && transfer.files.length > 0
+                      ? transfer.files.map((file) => {
+                          const isFileActive = file.status === "TRANSFERRING";
+                          const filePct =
+                            file.totalBytes > 0
+                              ? Math.min(100, Math.round((file.transferredBytes / file.totalBytes) * 100))
+                              : 0;
+                          const shortStatus =
+                            file.status === "TRANSFERRING"
+                              ? transfer.isSender
+                                ? "Sending"
+                                : "Receiving"
+                              : file.status === "COMPLETED"
+                                ? "Completed"
+                                : file.status === "CANCELLED"
+                                  ? "Cancelled"
+                                  : file.status === "INTERRUPTED" || file.status === "FAILED"
+                                    ? "Interrupted"
+                                    : file.status === "PAUSED"
+                                      ? "Paused"
+                                      : "Waiting";
+                          return (
+                            <li
+                              key={file.fileId}
+                              className={`flex items-center gap-3 rounded-[10px] border px-3 py-2.5 ${
+                                isFileActive
+                                  ? "border-[var(--accent)]/60 bg-[var(--surface-elevated)]"
+                                  : "border-[var(--border)] bg-[var(--surface)]/70"
+                              }`}
+                            >
+                              {/* 1. Left zone: compact state icon */}
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+                                {file.status === "COMPLETED" ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                                ) : file.status === "FAILED" || file.status === "INTERRUPTED" ? (
+                                  <AlertCircle className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.75} />
+                                ) : file.status === "CANCELLED" ? (
+                                  <X className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+                                ) : file.status === "PAUSED" ? (
+                                  <Pause className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.75} />
+                                ) : isFileActive ? (
+                                  transfer.isSender ? (
+                                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                                  ) : (
+                                    <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={2} />
+                                  )
+                                ) : (
+                                  <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+                                )}
+                              </div>
+
+                              {/* 2. Center zone: filename + individual metadata + active mini progress */}
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  title={file.relativePath || file.filename}
+                                  className={`truncate text-[13px] font-medium ${
+                                    isFileActive ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                                  }`}
+                                >
+                                  {file.filename}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--text-muted)]">
+                                  <span className="tabular-nums">{formatBytes(file.totalBytes)}</span>
+                                  {isFileActive && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="tabular-nums">
+                                        {formatBytes(file.transferredBytes)} {transfer.isSender ? "sent" : "received"}
+                                      </span>
+                                    </>
+                                  )}
+                                  {file.status === "COMPLETED" && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>Transfer complete</span>
+                                    </>
+                                  )}
+                                </div>
+                                {isFileActive && (
+                                  <div className="mt-1.5 flex items-center gap-2">
+                                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--border)]">
+                                      <div
+                                        className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                                        style={{ width: `${filePct}%` }}
+                                      />
+                                    </div>
+                                    <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--text-muted)]">
+                                      {filePct}%
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 3. Right zone: compact status badge */}
+                              <span
+                                className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  isFileActive
+                                    ? "border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]"
+                                    : file.status === "COMPLETED"
+                                      ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text-primary)]"
+                                      : "border-[var(--border)] bg-transparent text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {shortStatus}
+                              </span>
+                            </li>
+                          );
+                        })
+                      : sessionTransfers.slice(0, 4).map((item) => {
                       const isItemActive =
                         item.state === "TRANSFERRING" ||
                         item.state === "CONNECTING" ||

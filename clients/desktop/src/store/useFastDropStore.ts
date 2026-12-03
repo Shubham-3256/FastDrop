@@ -7,6 +7,8 @@ import type {
   NetworkDiagnosticsReport,
   PeerInfo,
   SelectedFileDto,
+  TransferFileItem,
+  TransferFileStatus,
   TransferHistoryRecord,
   TransferProgressSnapshot,
   TrustedDeviceRecord,
@@ -160,6 +162,84 @@ function upsertSessionTransfer(
     return next;
   }
   return [item, ...list].slice(0, 8);
+}
+
+function updateFilesOnProgress(
+  files: TransferFileItem[] | undefined,
+  currentFile: string | null | undefined,
+  fileIndex: number | null | undefined,
+  batchBytesTransferred: number
+): TransferFileItem[] | undefined {
+  if (!files || files.length === 0) return files;
+  const activeIdx = files.findIndex(
+    (f, idx) =>
+      (currentFile && (f.relativePath === currentFile || f.filename === currentFile)) ||
+      (fileIndex != null && idx === fileIndex)
+  );
+  if (activeIdx < 0) return files;
+
+  const priorCompletedBytes = files.reduce(
+    (sum, f, idx) => (idx < activeIdx ? sum + f.totalBytes : sum),
+    0
+  );
+
+  return files.map((f, idx) => {
+    if (idx < activeIdx) {
+      return f.status === "COMPLETED"
+        ? f
+        : { ...f, status: "COMPLETED", transferredBytes: f.totalBytes };
+    }
+    if (idx === activeIdx) {
+      const fileBytes = Math.max(
+        0,
+        Math.min(f.totalBytes, batchBytesTransferred - priorCompletedBytes)
+      );
+      return {
+        ...f,
+        status: "TRANSFERRING",
+        transferredBytes: fileBytes,
+      };
+    }
+    return f;
+  });
+}
+
+function updateFilesOnCompleted(
+  files: TransferFileItem[] | undefined,
+  currentFile: string | null | undefined
+): TransferFileItem[] | undefined {
+  if (!files || files.length === 0 || !currentFile) return files;
+  return files.map((f) =>
+    f.relativePath === currentFile || f.filename === currentFile
+      ? { ...f, status: "COMPLETED", transferredBytes: f.totalBytes }
+      : f
+  );
+}
+
+function updateFilesOnStateChange(
+  files: TransferFileItem[] | undefined,
+  nextState: string
+): TransferFileItem[] | undefined {
+  if (!files || files.length === 0) return files;
+  if (nextState === "COMPLETED") {
+    return files.map((f) => ({
+      ...f,
+      status: "COMPLETED" as TransferFileStatus,
+      transferredBytes: f.totalBytes,
+    }));
+  }
+  if (nextState === "PAUSED") {
+    return files.map((f) =>
+      f.status === "TRANSFERRING" ? { ...f, status: "PAUSED" as TransferFileStatus } : f
+    );
+  }
+  if (nextState === "FAILED" || nextState === "CANCELLED" || nextState === "INTERRUPTED") {
+    const mapped = nextState as TransferFileStatus;
+    return files.map((f) =>
+      f.status === "TRANSFERRING" || f.status === "PAUSED" ? { ...f, status: mapped } : f
+    );
+  }
+  return files;
 }
 
 export const useFastDropStore = create<FastDropStore>((set, get) => ({
@@ -319,6 +399,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
             s.transfer.transferId === ev.transferId && isTerminalState(s.transfer.state);
           if (sameTerminal) return s;
 
+          const nextBytesTransferred = ev.bytesTransferred ?? s.transfer.bytesTransferred;
           const nextTransfer: TransferProgressSnapshot = {
             ...s.transfer,
             transferId: ev.transferId,
@@ -327,10 +408,16 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
             currentFile: ev.currentFile ?? s.transfer.currentFile,
             fileIndex: ev.fileIndex ?? s.transfer.fileIndex,
             totalFiles: ev.totalFiles ?? s.transfer.totalFiles,
-            bytesTransferred: ev.bytesTransferred ?? s.transfer.bytesTransferred,
+            bytesTransferred: nextBytesTransferred,
             totalBytes: ev.totalBytes ?? s.transfer.totalBytes,
             speedMbps: ev.speedMbps ?? s.transfer.speedMbps,
             etaSeconds: ev.etaSeconds ?? s.transfer.etaSeconds,
+            files: updateFilesOnProgress(
+              s.transfer.files,
+              ev.currentFile,
+              ev.fileIndex,
+              nextBytesTransferred
+            ),
           };
           return {
             transfer: nextTransfer,
@@ -354,6 +441,7 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
             etaSeconds: nextState === "COMPLETED" ? 0 : s.transfer.etaSeconds,
             errorMessage:
               ev.error ?? (nextState === "TRANSFERRING" ? null : s.transfer.errorMessage),
+            files: updateFilesOnStateChange(s.transfer.files, nextState),
           };
           return {
             incomingOffer:
@@ -383,6 +471,12 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
           void get().refreshHistory();
         }
       } else if (ev.kind === "file_completed") {
+        set((s) => ({
+          transfer: {
+            ...s.transfer,
+            files: updateFilesOnCompleted(s.transfer.files, ev.currentFile),
+          },
+        }));
         if (!ev.isSender && ev.savedPath && ev.currentFile) {
           window.FastDropAndroid?.saveToDownloads(ev.savedPath, ev.currentFile);
         }
@@ -503,6 +597,14 @@ export const useFastDropStore = create<FastDropStore>((set, get) => ({
         totalFiles: get().selectedFiles.length,
         totalBytes: get().selectedFiles.reduce((acc, f) => acc + f.sizeBytes, 0),
         currentFile: get().selectedFiles[0]?.relativeName ?? "",
+        files: get().selectedFiles.map((f, idx) => ({
+          fileId: `${f.relativeName}-${idx}`,
+          filename: f.relativeName.split(/[\\/]/).pop() || f.relativeName,
+          relativePath: f.relativeName,
+          totalBytes: f.sizeBytes,
+          transferredBytes: 0,
+          status: "WAITING" as const,
+        })),
       },
     });
     try {

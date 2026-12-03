@@ -351,4 +351,66 @@ describe("fastdrop Redesigned UI & Flows", () => {
 
     delete window.__FASTDROP_TEST_ADAPTER__;
   });
+
+  it("renders individual file queue items with per-file sizes and statuses instead of batch totals", async () => {
+    const { useFastDropStore } = await import("../store/useFastDropStore");
+    const { ActiveTransferBanner } = await import("../components/ActiveTransferBanner");
+
+    useFastDropStore.setState({
+      transferExpanded: true,
+      transfer: {
+        transferId: "tx-batch-1",
+        isSender: true,
+        state: "TRANSFERRING",
+        bytesTransferred: 150 * 1024 * 1024,
+        totalBytes: 350 * 1024 * 1024,
+        currentFile: "clip2.mov",
+        fileIndex: 1,
+        totalFiles: 3,
+        speedMbps: 42.5,
+        etaSeconds: 5,
+        sasCode: null,
+        remotePeerName: "Android Device",
+        errorMessage: null,
+        files: [
+          {
+            fileId: "clip1.mov-0",
+            filename: "clip1.mov",
+            relativePath: "clip1.mov",
+            totalBytes: 50 * 1024 * 1024,
+            transferredBytes: 50 * 1024 * 1024,
+            status: "COMPLETED",
+          },
+          {
+            fileId: "clip2.mov-1",
+            filename: "clip2.mov",
+            relativePath: "clip2.mov",
+            totalBytes: 200 * 1024 * 1024,
+            transferredBytes: 100 * 1024 * 1024,
+            status: "TRANSFERRING",
+          },
+          {
+            fileId: "clip3.mov-2",
+            filename: "clip3.mov",
+            relativePath: "clip3.mov",
+            totalBytes: 100 * 1024 * 1024,
+            transferredBytes: 0,
+            status: "WAITING",
+          },
+        ],
+      },
+    });
+
+    render(<ActiveTransferBanner />);
+
+    expect(screen.getByText("Transfer queue (3)")).toBeInTheDocument();
+    expect(screen.getByText("1/3 done")).toBeInTheDocument();
+    expect(screen.getByText("clip1.mov")).toBeInTheDocument();
+    expect(screen.getAllByText("clip2.mov").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("clip3.mov")).toBeInTheDocument();
+    expect(screen.getByText("Completed")).toBeInTheDocument();
+    expect(screen.getByText("Sending")).toBeInTheDocument();
+    expect(screen.getByText("Waiting")).toBeInTheDocument();
+    expect(screen.getByText("50%")).toBeInTheDocument();
+  });
 });
