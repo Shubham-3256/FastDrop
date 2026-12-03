@@ -1,61 +1,101 @@
-# FastDrop 2.0 — Offline Local Peer-to-Peer File Sharing
+# FastDrop.
 
-**FastDrop 2.0** is an offline-first, cross-platform peer-to-peer local file transfer application inspired by LocalSend, powered by a single unified Rust core engine and a modern React + TypeScript + Tauri v2 interface.
+**Fast. Local. Lightweight.**
 
-Transfers happen directly across your local Wi-Fi, Ethernet, or Mobile Hotspot — with **zero internet connectivity, zero cloud servers, zero accounts, and zero telemetry**.
+A lightweight cross-platform local network file-transfer application built with **Rust**, **Tauri**, **React**, and **TypeScript**.
 
----
-
-## Core Architecture
-
-- **Unified Rust Engine (`core/`)**:
-  - `fastdrop-core`: Unified `FastDropController` + SQLite (`rusqlite`) persistence (`devices`, `trusted_devices`, `transfers`, `transfer_files`, `resume_checkpoints`, `settings`).
-  - `fastdrop-protocol`: Versioned `/v1/*` HTTPS-over-TCP contracts (`53317` TCP / `53318` UDP) and centralized transfer state machine.
-  - `fastdrop-transfer`: Axum 0.8 + Tokio + Rustls 0.23 TLS 1.3 transfer server, Reqwest pinned streaming client (`ReaderStream`), `X-Offset` pause/resume, and optional token-protected `BrowserGatewayServer` (`53319` TCP).
-  - `fastdrop-crypto`: ECDSA P-256 (`rcgen`) persistent TLS identity, certificate fingerprint pinning, HMAC-SHA256 SAS codes, constant-time bearer session tokens, and rate limiting.
-  - `fastdrop-discovery`: Real OS network adapter enumeration (`if-addrs`), `socket2` UDP multicast (`224.0.0.167`) + subnet broadcast fallback, peer TTL deduplication, and diagnostics.
-  - `fastdrop-storage`: Traversal & symlink-escape protection, `.fastdrop.part` atomic writes, disk space verification, duplicate policies (`Keep Both`, `Replace`, `Skip`), and streaming SHA-256 checks.
-  - `fastdrop-observability`: Structured tracing and bounded in-memory log ring buffer.
-- **Clients (`clients/`)**:
-  - `clients/desktop`: Tauri v2 host + React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, Lucide icons, Motion, and offline QR pairing/scanning (`qrcode` + `jsqr`).
-  - `clients/desktop/src-tauri/gen/android`: Android Tauri target with `WifiManager.MulticastLock`, Android 13+ permissions, SAF `ACTION_OPEN_DOCUMENT` / `ACTION_OPEN_DOCUMENT_TREE` staging bridge, and `FastDropTransferService` foreground sync.
-  - `clients/fastdrop-cli`: Headless native CLI (`receive`, `send`, `discover`, `diagnostics`, `benchmark`).
+**Version:** `3.0.0` · **Platforms:** Windows (x64) · Android (ARM64) · CLI
 
 ---
 
-## Quick Verification & Build Commands
+## Key Features
 
-```powershell
-# Run Rust formatting, strict Clippy (-D warnings), and workspace tests
-powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
+- **Local Network Transfers**: Direct peer-to-peer file and folder transfers over Wi-Fi or LAN without internet access.
+- **Device Discovery**: Automatic mDNS/UDP discovery with manual IP connection and QR pairing support.
+- **Protocol Support**: Automatic protocol selection with HTTPS/TCP, parallel TCP streams, and QUIC.
+- **Individual File Queue**: Independent per-file progress, status (`Waiting`, `Sending`, `Completed`, `Paused`, `Interrupted`, `Cancelled`), and exact byte accounting.
+- **Integrity & Recovery**: SHA-256 file verification, chunk bitmaps, and pause/resume support.
+- **Browser Sharing**: Optional local HTTP web portal with session-token access for devices without FastDrop installed.
+- **Lightweight UI**: Retro-futuristic dark and light themes with `prefers-reduced-motion` support.
 
-# Run frontend Vitest unit tests and production Vite build
-cd clients\desktop
-npm install
-npm test
-npm run build
+---
 
-# Build Windows release executables (with embedded UI assets via custom-protocol)
-cd D:\NEW_PROJECT\clients\desktop
-npx tauri build --no-bundle -- --features custom-protocol
+## System Architecture
 
-cd D:\NEW_PROJECT
-cargo build --release -p fastdrop-cli
-
-# Build Android APK (requires JDK 17, Android SDK/NDK, aarch64-linux-android target)
-.\build_apk.bat
+```mermaid
+flowchart LR
+  UI["React + TypeScript UI"] --> Bridge["Tauri Bridge"]
+  Bridge --> Core["Rust Core (fastdrop-core)"]
+  Core --> Discovery["Device Discovery (mDNS / UDP)"]
+  Core --> Transfer["Transfer Engine (fastdrop-transfer)"]
+  Core --> Storage["SQLite & Storage (fastdrop-storage)"]
+  Core --> Portal["Local Browser Portal (Axum HTTP)"]
+  Transfer --> TCP["HTTPS / TCP & Parallel TCP"]
+  Transfer --> QUIC["QUIC (quinn)"]
+  TCP --> Peer["Remote FastDrop Device"]
+  QUIC --> Peer
+  Portal --> Browser["Browser Client"]
 ```
 
 ---
 
-## Documentation Index
+## Security & Privacy
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Target & runtime architecture overview
-- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — `/v1/*` HTTPS & UDP discovery protocol specification
-- [`docs/SECURITY.md`](docs/SECURITY.md) — Threat model, TLS pinning, SAS, and filesystem safety
-- [`docs/UI_DESIGN_SYSTEM.md`](docs/UI_DESIGN_SYSTEM.md) — Dark/Light design tokens & responsive layout rules
-- [`docs/BUILD_GUIDE.md`](docs/BUILD_GUIDE.md) — Toolchain & reproducible Windows/Android builds
-- [`docs/PLATFORM_COMPATIBILITY.md`](docs/PLATFORM_COMPATIBILITY.md) — Honest verification matrix & real-device test checklist
-- [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) & [`docs/PERFORMANCE_REPORT.md`](docs/PERFORMANCE_REPORT.md) — Executed test & loopback benchmark evidence
-- [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) & [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)
-- [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) — Release summary & artifact SHA-256 hashes
+- **Native Transfers**: Use TLS-pinned HTTPS/TCP or QUIC with device fingerprint verification and SHA-256 integrity checks.
+- **Local Browser Portal**: Uses plain HTTP on the local network protected by a single-session access token. Use only on trusted local networks.
+- **Filesystem Safety**: Path-traversal protection, explicit allowlists for shared files, and safe duplicate-filename handling.
+
+---
+
+## Build from Source
+
+### Prerequisites
+- **Rust** (stable toolchain) + **MSVC Build Tools** (Desktop development with C++ on Windows)
+- **Node.js** (18+) & `npm`
+- **Android**: Android SDK, NDK, and JDK 17 (for APK builds)
+
+### Commands
+```powershell
+# Run Rust workspace tests
+cargo test --offline
+
+# Run frontend tests & build
+cd clients/desktop
+npm test
+npm run build
+
+# Build Windows desktop release (.exe, .msi, -setup.exe)
+npm run tauri build
+
+# Build CLI release
+cargo build --release -p fastdrop-cli --offline
+```
+
+---
+
+## Project Structure
+
+```text
+FastDrop/
+├── core/                 # Rust core, transfer engine, crypto, discovery, storage, session
+├── transports/           # TCP, QUIC, HTTP fallback, Wi-Fi Direct/Aware transports
+├── clients/
+│   ├── desktop/          # React + TypeScript UI, Tauri backend, and Android project
+│   └── fastdrop-cli/     # Command-line client
+├── docs/                 # Architecture, protocols, troubleshooting, and website (docs/site/)
+├── tests/                # Shared integration tests
+├── Cargo.toml            # Rust workspace manifest
+└── SHA256SUMS.txt        # Release binary SHA-256 checksums
+```
+
+---
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Build Guide](docs/BUILD_GUIDE.md)
+- [Protocol Details](docs/PROTOCOL.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)

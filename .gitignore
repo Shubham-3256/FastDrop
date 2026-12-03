@@ -29,3 +29,11 @@ node_modules/
 clients/desktop/dist/
 clients/desktop/playwright-report/
 clients/desktop/test-results/
+
+# Android & Signing Secrets
+.gradle/
+local.properties
+*.jks
+*.keystore
+clients/desktop/src-tauri/gen/android/app/build/
+dist-release/
