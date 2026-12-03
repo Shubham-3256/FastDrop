@@ -228,38 +228,56 @@ export function ActiveTransferBanner() {
 
       {/* Device Data-Flow Channel + High-Speed Light Trails */}
       <div className="mt-3 flex items-center gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[var(--border)] bg-[var(--surface-elevated)]">
           {transfer.isSender ? (
-            <Laptop className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+            <Laptop className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
           ) : (
-            <Smartphone className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+            <Smartphone className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
           )}
         </div>
-        <div className="relative h-7 min-w-0 flex-1 overflow-hidden">
+        <div className="relative h-9 min-w-0 flex-1 overflow-hidden">
           <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-[var(--border)]" />
           {transfer.state === "TRANSFERRING" && (
             <>
               <div className="fd-trail absolute top-1.5 left-0 flex items-center">
-                <span className="h-[2px] w-12 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-[2.5px] w-16 bg-gradient-to-r from-transparent to-[var(--accent)]" />
                 <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
               </div>
               <div className="fd-trail fd-trail-2 absolute top-1/2 left-0 flex -translate-y-1/2 items-center">
-                <span className="h-[2px] w-14 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-[2.5px] w-20 bg-gradient-to-r from-transparent to-[var(--accent)]" />
                 <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
               </div>
               <div className="fd-trail fd-trail-3 absolute bottom-1.5 left-0 flex items-center">
-                <span className="h-[2px] w-10 bg-gradient-to-r from-transparent to-[var(--accent)]" />
+                <span className="h-[2.5px] w-14 bg-gradient-to-r from-transparent to-[var(--accent)]" />
                 <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
               </div>
             </>
           )}
         </div>
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-[var(--border)] bg-[var(--surface-elevated)]">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[var(--border)] bg-[var(--surface-elevated)]">
           {transfer.isSender ? (
-            <Smartphone className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+            <Smartphone className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
           ) : (
-            <Laptop className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.75} />
+            <Laptop className="h-6 w-6 text-[var(--text-primary)]" strokeWidth={1.75} />
           )}
+        </div>
+      </div>
+
+      {/* Overall Progress & Prominent Transfer Speed */}
+      <div className="mt-3 flex items-end justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Overall progress</div>
+          <div className="tabular-nums text-[20px] font-bold leading-tight text-[var(--text-primary)]">
+            {pct}%
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Transfer speed</div>
+          <div className="tabular-nums text-[20px] font-bold leading-tight text-[var(--accent)]">
+            {transfer.state === "TRANSFERRING" && transfer.speedMbps > 0
+              ? `${transfer.speedMbps.toFixed(1)} MB/s`
+              : "--"}
+          </div>
         </div>
       </div>
 
