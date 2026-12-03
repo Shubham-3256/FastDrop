@@ -21,7 +21,8 @@
     .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:18px; }
     .card h3 { margin:0 0 6px; font-size:1rem; }
     .card p { margin:0; font-size:0.9rem; color:var(--muted); }
-    footer { margin-top:48px; padding-top:20px; border-top:1px solid var(--border); font-size:0.85rem; color:var(--muted); }
+    footer { margin-top:48px; padding-top:20px; border-top:1px solid var(--border); font-size:0.85rem; color:var(--muted); display:flex; flex-wrap:wrap; gap:16px; justify-content:space-between; }
+    footer a { color:var(--text); text-decoration:none; }
   </style>
 </head>
 <body>
@@ -31,16 +32,22 @@
     <h1>Fast, private local file sharing.</h1>
     <p class="lead">Transfer files, folders, and text directly between Windows and Android over Wi-Fi or mobile hotspot with TLS 1.3 encryption and SHA-256 verification.</p>
     <div class="actions">
-      <a class="btn primary" href="#downloads">Download for Windows (~14 MB)</a>
-      <a class="btn" href="#downloads">Download Android ARM64 APK (~14 MB)</a>
+      <a class="btn primary" href="https://github.com/Shubham-3256/FastDrop/releases/download/v3.0.0/FastDrop-v3.0.0-windows-x64.exe">Download for Windows (14.09 MB)</a>
+      <a class="btn" href="https://github.com/Shubham-3256/FastDrop/releases/download/v3.0.0/FastDrop-v3.0.0-android-arm64.apk">Download Android ARM64 APK (14.38 MB)</a>
     </div>
-    <section id="downloads" class="grid">
+    <section class="grid">
       <div class="card"><h3>Zero Internet</h3><p>Works completely offline over local Wi-Fi or hotspot with no accounts or cloud servers.</p></div>
       <div class="card"><h3>TLS 1.3 + SHA-256</h3><p>Certificate-pinned transfers with end-to-end SHA-256 integrity verification.</p></div>
       <div class="card"><h3>Auto-Resume</h3><p>Automatic exponential-backoff retry and byte-offset resume on transient drops.</p></div>
     </section>
-    <footer>FastDrop v3.0.0 · Local-only peer-to-peer transfers · No telemetry or tracking.</footer>
+    <footer>
+      <span>FastDrop v3.0.0 · Local-only peer-to-peer transfers · No telemetry or tracking.</span>
+      <span>
+        <a href="https://github.com/Shubham-3256/FastDrop">GitHub</a> ·
+        <a href="https://github.com/Shubham-3256/FastDrop/releases/tag/v3.0.0">Release Notes &amp; SHA-256</a> ·
+        <a href="https://github.com/Shubham-3256/FastDrop/issues">Report an Issue</a>
+      </span>
+    </footer>
   </main>
 </body>
 </html>
-
